@@ -251,7 +251,11 @@ def saved_panels() -> dict[str, bool]:
     ligne par cadre masqué, dans ~/.config/logbook/panneaux."""
     panels = {"tasks": True, "criterion": True, "chapter_resource": True, "chapter_tasks": True, "stripes": True,
               # Cases des modules séparées (True) ou collées (False).
-              "separate_boxes": True}
+              "separate_boxes": True,
+              # Contours des cases marqués (True) ou discrets, dans la couleur
+              # des cadres (False). Seuls les « False » sont écrits : la valeur
+              # par défaut doit donc être True.
+              "strong_boxes": True}
     try:
         hidden = _panels_path().read_text(encoding="utf-8").split()
     except OSError:
