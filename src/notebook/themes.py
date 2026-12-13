@@ -249,7 +249,9 @@ def _panels_path() -> Path:
 def saved_panels() -> dict[str, bool]:
     """Cadres masqués (Espace u), retenus d'un lancement à l'autre : une
     ligne par cadre masqué, dans ~/.config/logbook/panneaux."""
-    panels = {"tasks": True, "criterion": True, "chapter_resource": True, "chapter_tasks": True, "stripes": True}
+    panels = {"tasks": True, "criterion": True, "chapter_resource": True, "chapter_tasks": True, "stripes": True,
+              # Cases des modules séparées (True) ou collées (False).
+              "separate_boxes": True}
     try:
         hidden = _panels_path().read_text(encoding="utf-8").split()
     except OSError:
