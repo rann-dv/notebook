@@ -82,6 +82,7 @@ class Palette:
     colors: dict[str, str]
     # Thème Textual de départ (Markdown, Footer…) ; None : construit ici.
     textual_base: str | None = None
+    dark: bool = True
 
 
 PALETTES: tuple[Palette, ...] = (
@@ -142,6 +143,47 @@ PALETTES: tuple[Palette, ...] = (
         ),
     ),
 )
+PALETTES += (
+    # aether (themes/ekphos-dawn.toml) : malgré « dawn », un thème sombre bleu nuit.
+    Palette(
+        "ekphos-dawn",
+        "Ekphos Dawn",
+        _derive(
+            base="#1a1a24",
+            selection="#283457",
+            text="#c0caf5",
+            muted="#565f89",
+            blue="#7aa2f7",
+            mauve="#bb9af7",
+            green="#9ece6a",
+            peach="#e0af68",
+            red="#f7768e",
+            yellow="#e0af68",
+            teal="#7dcfff",
+        ),
+    ),
+    # aether (themes/papier.toml), seul thème clair. Sa « sélection » jaune vif
+    # aurait rempli chaque rangée et chaque trait : la sélection est ici un
+    # beige plus foncé que le papier, le jaune reste réservé au surlignage.
+    Palette(
+        "papier",
+        "Papier",
+        _derive(
+            base="#ede2c4",
+            selection="#d6c9a4",
+            text="#15120e",
+            muted="#6b6355",
+            blue="#a82820",
+            mauve="#35617a",
+            green="#2f6d4f",
+            peach="#8a6d1f",
+            red="#a82820",
+            yellow="#8a6d1f",
+            teal="#35617a",
+        ),
+        dark=False,
+    ),
+)
 PALETTE_BY_KEY = {palette.key: palette for palette in PALETTES}
 
 # Thème en cours : lu par `couleur()` à chaque dessin, changé par `activate()`.
@@ -190,7 +232,7 @@ def textual_theme(palette: Palette) -> Theme:
         success=colors["green"],
         warning=colors["yellow"],
         error=colors["red"],
-        dark=True,
+        dark=palette.dark,
         variables=variables,
     )
 
