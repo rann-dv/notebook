@@ -242,6 +242,33 @@ def saved_key() -> str:
     return key if key in PALETTE_BY_KEY else PALETTES[0].key
 
 
+def _panels_path() -> Path:
+    return _config_path().with_name("panneaux")
+
+
+def saved_panels() -> dict[str, bool]:
+    """Cadres masqués (Espace u), retenus d'un lancement à l'autre : une
+    ligne par cadre masqué, dans ~/.config/logbook/panneaux."""
+    panels = {"tasks": True, "criterion": True}
+    try:
+        hidden = _panels_path().read_text(encoding="utf-8").split()
+    except OSError:
+        hidden = []
+    for name in hidden:
+        if name in panels:
+            panels[name] = False
+    return panels
+
+
+def save_panels(panels: dict[str, bool]) -> None:
+    path = _panels_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f"{name}\n" for name, shown in panels.items() if not shown), encoding="utf-8")
+    except OSError:
+        pass
+
+
 def save_key(key: str) -> None:
     path = _config_path()
     try:
