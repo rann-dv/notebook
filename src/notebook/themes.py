@@ -1,186 +1,177 @@
-"""Palettes de couleurs de logbook, et le thème choisi.
+"""Thèmes de logbook : les rôles de couleur de Myx (src/theme.rs, repris de noodle).
 
-Tout logbook a été dessiné en Catppuccin Mocha : chaque couleur y porte le nom
-de son rôle chez Catppuccin (base, surface1, blue…). Un autre thème n'est donc
-qu'une autre valeur pour ces mêmes 19 rôles. Le CSS les lit par des variables
-(`$lb-blue`), le texte coloré écrit en Python par `couleur()` ; changer de thème
-ne demande ainsi aucun style en double.
+Un élément de l'interface ne demande jamais une teinte (« bleu », « orange ») :
+il demande un RÔLE — principal, bordure, texte atténué, alerte… Chaque thème
+donne une couleur à chacun des 16 rôles. Changer de thème ne peut donc plus
+laisser une couleur au mauvais endroit : c'est le rôle qui décide.
+
+- CSS : variables `$lb-<rôle>` (`$lb-primary`, `$lb-border`…).
+- Texte coloré écrit en Python : `couleur("bold $primary")`.
+
+Règle d'usage, pour garder la cohérence :
+- `primary`   : ce qui est actif ou focalisé (cadre où l'on écrit, onglet,
+                touches du bas, titres de module) ;
+- `secondary` : titres de section, deuxième niveau ;
+- `accent`    : la marque (logo) — rare ;
+- `warning`   : SEULEMENT ce qui demande d'agir (chrono en pause, échéance
+                dépassée, module bloqué). L'orange attire l'œil : il ne sert
+                pas à décorer ;
+- `error` / `success` / `info` : états ;
+- `text` / `muted` : texte normal / aides, placeholders, libellés éteints ;
+- `bg` < `panel` < `element` : trois fonds pour la profondeur ;
+- `border`, `border-active`, `border-subtle`, `border-dimmest` : hiérarchie
+  des traits.
 """
 
 from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields
 from pathlib import Path
 
-from textual.theme import BUILTIN_THEMES, Theme
-
-# Rôle → couleur Catppuccin Mocha, celle qui est écrite dans le code.
-CATPPUCCIN = {
-    "base": "#1e1e2e",
-    "mantle": "#181825",
-    "crust": "#11111b",
-    "surface0": "#313244",
-    "surface1": "#45475a",
-    "surface2": "#585b70",
-    "overlay0": "#6c7086",
-    "overlay1": "#7f849c",
-    "overlay2": "#9399b2",
-    "subtext0": "#a6adc8",
-    "subtext1": "#bac2de",
-    "text": "#cdd6f4",
-    "blue": "#89b4fa",
-    "mauve": "#cba6f7",
-    "green": "#a6e3a1",
-    "peach": "#fab387",
-    "red": "#f38ba8",
-    "yellow": "#f9e2af",
-    "teal": "#94e2d5",
-}
-ROLE_OF_HEX = {value: role for role, value in CATPPUCCIN.items()}
-_HEX = re.compile(r"#[0-9a-f]{6}\b")
-
-
-def _mix(first: str, second: str, amount: float) -> str:
-    """Couleur à `amount` du chemin entre `first` et `second`."""
-    a = [int(first[i : i + 2], 16) for i in (1, 3, 5)]
-    b = [int(second[i : i + 2], 16) for i in (1, 3, 5)]
-    return "#" + "".join(f"{round(x + (y - x) * amount):02x}" for x, y in zip(a, b))
-
-
-def _derive(
-    *, base: str, selection: str, text: str, muted: str, **accents: str
-) -> dict[str, str]:
-    """Palette complète à partir des quelques couleurs qu'un thème donne.
-
-    Les thèmes comme Dracula n'ont qu'un texte et un « commentaire » : les gris
-    intermédiaires de Catppuccin sont pris entre les deux, dans le même ordre,
-    pour que la hiérarchie (titres clairs, aides plus éteintes) reste la même.
-    """
-    return {
-        "base": base,
-        "mantle": _mix(base, "#000000", 0.18),
-        "crust": _mix(base, "#000000", 0.35),
-        "surface0": _mix(base, selection, 0.55),
-        "surface1": selection,
-        "surface2": _mix(selection, muted, 0.5),
-        "overlay0": muted,
-        "overlay1": _mix(muted, text, 0.15),
-        "overlay2": _mix(muted, text, 0.3),
-        "subtext0": _mix(muted, text, 0.5),
-        "subtext1": _mix(muted, text, 0.72),
-        "text": text,
-        **accents,
-    }
+from textual.theme import Theme
 
 
 @dataclass(frozen=True)
 class Palette:
     key: str
     label: str
-    colors: dict[str, str]
-    # Thème Textual de départ (Markdown, Footer…) ; None : construit ici.
-    textual_base: str | None = None
+    # Rôles
+    primary: str
+    secondary: str
+    accent: str
+    # États
+    error: str
+    warning: str
+    success: str
+    info: str
+    # Texte
+    text: str
+    muted: str
+    # Trois fonds
+    bg: str
+    panel: str
+    element: str
+    # Quatre bordures
+    border: str
+    border_active: str
+    border_subtle: str
+    border_dimmest: str
     dark: bool = True
 
+    def roles(self) -> dict[str, str]:
+        """Les 16 rôles, plus trois couleurs qui s'en déduisent."""
+        values = {
+            field.name.replace("_", "-"): getattr(self, field.name)
+            for field in fields(self)
+            if field.name not in ("key", "label", "dark")
+        }
+        # Libellés un cran sous le texte (STATUT, aides de saisie) : Myx n'a
+        # que texte / atténué, logbook a besoin d'un palier entre les deux.
+        values["text-soft"] = _mix(self.muted, self.text, 0.62)
+        # Fond d'une rangée sélectionnée : un cran au-dessus d'« element ».
+        values["selection"] = self.border
+        # Voile derrière une fenêtre modale.
+        values["veil"] = _mix(self.bg, "#000000", 0.4)
+        return values
 
+
+def _mix(first: str, second: str, amount: float) -> str:
+    a = [int(first[i : i + 2], 16) for i in (1, 3, 5)]
+    b = [int(second[i : i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(x + (y - x) * amount):02x}" for x, y in zip(a, b))
+
+
+# Les quatre premiers : valeurs exactes de Myx (theme.rs). Les autres sont les
+# thèmes d'aether, rangés dans les mêmes rôles.
 PALETTES: tuple[Palette, ...] = (
-    Palette("catppuccin", "Catppuccin Mocha", CATPPUCCIN, "catppuccin-mocha"),
-    # Couleurs d'aether (themes/dracula.toml) : violet en accent, rose ensuite.
     Palette(
-        "dracula",
-        "Dracula",
-        _derive(
-            base="#282a36",
-            selection="#44475a",
-            text="#f8f8f2",
-            muted="#6272a4",
-            blue="#bd93f9",
-            mauve="#ff79c6",
-            green="#50fa7b",
-            peach="#ffb86c",
-            red="#ff5555",
-            yellow="#f1fa8c",
-            teal="#8be9fd",
-        ),
-        "dracula",
+        "catppuccin", "Catppuccin",
+        primary="#cba6f7", secondary="#89b4fa", accent="#f5c2e7",
+        error="#f38ba8", warning="#fab387", success="#a6e3a1", info="#89dceb",
+        text="#cdd6f4", muted="#6c7086",
+        bg="#1e1e2e", panel="#181825", element="#313244",
+        border="#45475a", border_active="#585b70",
+        border_subtle="#313244", border_dimmest="#313244",
     ),
-    # Thème maison d'aether (themes/aether.toml) : noir, ambre, turquoise.
     Palette(
-        "aether",
-        "Aether",
-        _derive(
-            base="#0a0a0a",
-            selection="#1e1e1e",
-            text="#e2e2e2",
-            muted="#6f6969",
-            blue="#e1993c",
-            mauve="#4ec9b0",
-            green="#5e9e6a",
-            peach="#e1993c",
-            red="#ca626a",
-            yellow="#e1993c",
-            teal="#4ec9b0",
-        ),
+        "tokyonight", "Tokyo Night",
+        primary="#82aaff", secondary="#c099ff", accent="#ff966c",
+        error="#ff757f", warning="#ff966c", success="#c3e88d", info="#82aaff",
+        text="#c8d3f5", muted="#828bb8",
+        bg="#1a1b26", panel="#1e2030", element="#222436",
+        border="#737aa2", border_active="#9099b2",
+        border_subtle="#545c7e", border_dimmest="#2a2c41",
     ),
-    # Fond et textes d'aether (themes/kanagawa.toml), accents de Kanagawa.
     Palette(
-        "kanagawa",
-        "Kanagawa",
-        _derive(
-            base="#1f1f28",
-            selection="#2a2a37",
-            text="#dcd7ba",
-            muted="#727169",
-            blue="#7e9cd8",
-            mauve="#957fb8",
-            green="#98bb6c",
-            peach="#ffa066",
-            red="#c34043",
-            yellow="#c0a36e",
-            teal="#6a9589",
-        ),
+        "rosepine", "Rosé Pine",
+        primary="#9ccfd8", secondary="#c4a7e7", accent="#ebbcba",
+        error="#eb6f92", warning="#f6c177", success="#31748f", info="#9ccfd8",
+        text="#e0def4", muted="#6e6a86",
+        bg="#191724", panel="#1f1d2e", element="#26233a",
+        border="#403d52", border_active="#9ccfd8",
+        border_subtle="#21202e", border_dimmest="#252338",
     ),
-)
-PALETTES += (
-    # aether (themes/ekphos-dawn.toml) : malgré « dawn », un thème sombre bleu nuit.
     Palette(
-        "ekphos-dawn",
-        "Ekphos Dawn",
-        _derive(
-            base="#1a1a24",
-            selection="#283457",
-            text="#c0caf5",
-            muted="#565f89",
-            blue="#7aa2f7",
-            mauve="#bb9af7",
-            green="#9ece6a",
-            peach="#e0af68",
-            red="#f7768e",
-            yellow="#e0af68",
-            teal="#7dcfff",
-        ),
+        "gruvbox", "Gruvbox",
+        primary="#83a598", secondary="#d3869b", accent="#8ec07c",
+        error="#fb4934", warning="#fe8019", success="#b8bb26", info="#fabd2f",
+        text="#ebdbb2", muted="#928374",
+        bg="#282828", panel="#3c3836", element="#504945",
+        border="#665c54", border_active="#ebdbb2",
+        border_subtle="#504945", border_dimmest="#504945",
     ),
-    # aether (themes/papier.toml), seul thème clair. Sa « sélection » jaune vif
-    # aurait rempli chaque rangée et chaque trait : la sélection est ici un
-    # beige plus foncé que le papier, le jaune reste réservé au surlignage.
+    # aether, themes/dracula.toml : violet principal, rose secondaire.
     Palette(
-        "papier",
-        "Papier",
-        _derive(
-            base="#ede2c4",
-            selection="#d6c9a4",
-            text="#15120e",
-            muted="#6b6355",
-            blue="#a82820",
-            mauve="#35617a",
-            green="#2f6d4f",
-            peach="#8a6d1f",
-            red="#a82820",
-            yellow="#8a6d1f",
-            teal="#35617a",
-        ),
+        "dracula", "Dracula",
+        primary="#bd93f9", secondary="#ff79c6", accent="#8be9fd",
+        error="#ff5555", warning="#ffb86c", success="#50fa7b", info="#8be9fd",
+        text="#f8f8f2", muted="#6272a4",
+        bg="#282a36", panel="#21222c", element="#343746",
+        border="#44475a", border_active="#6272a4",
+        border_subtle="#343746", border_dimmest="#2b2d3a",
+    ),
+    # aether, themes/kanagawa.toml pour fonds et textes, accents de Kanagawa.
+    Palette(
+        "kanagawa", "Kanagawa",
+        primary="#7e9cd8", secondary="#957fb8", accent="#d27e99",
+        error="#c34043", warning="#ffa066", success="#98bb6c", info="#7fb4ca",
+        text="#dcd7ba", muted="#727169",
+        bg="#1f1f28", panel="#16161d", element="#2a2a37",
+        border="#363646", border_active="#54546d",
+        border_subtle="#2a2a37", border_dimmest="#252530",
+    ),
+    # aether, themes/ekphos-dawn.toml : malgré « dawn », sombre bleu nuit.
+    Palette(
+        "ekphos-dawn", "Ekphos Dawn",
+        primary="#7aa2f7", secondary="#bb9af7", accent="#7dcfff",
+        error="#f7768e", warning="#e0af68", success="#9ece6a", info="#7dcfff",
+        text="#c0caf5", muted="#565f89",
+        bg="#1a1a24", panel="#16161e", element="#24243a",
+        border="#2f3350", border_active="#565f89",
+        border_subtle="#24243a", border_dimmest="#20202e",
+    ),
+    # aether, themes/aether.toml : noir, ambre, turquoise.
+    Palette(
+        "aether", "Aether",
+        primary="#e1993c", secondary="#4ec9b0", accent="#4ec9b0",
+        error="#ca626a", warning="#d7ba7d", success="#5e9e6a", info="#4ec9b0",
+        text="#e2e2e2", muted="#6f6969",
+        bg="#0a0a0a", panel="#121212", element="#1e1e1e",
+        border="#2e2e2e", border_active="#4a4545",
+        border_subtle="#1e1e1e", border_dimmest="#161616",
+    ),
+    # aether, themes/papier.toml, seul thème clair : ici « élevé » veut dire
+    # plus clair que le papier (element), et les traits sont plus foncés.
+    Palette(
+        "papier", "Papier",
+        primary="#a82820", secondary="#35617a", accent="#2f6d4f",
+        error="#a82820", warning="#b35c12", success="#2f6d4f", info="#35617a",
+        text="#15120e", muted="#6b6355",
+        bg="#ede2c4", panel="#e4d8b8", element="#f6ecd2",
+        border="#c9bc98", border_active="#8f856f",
+        border_subtle="#ddd0ad", border_dimmest="#e4d8b8",
         dark=False,
     ),
 )
@@ -188,6 +179,7 @@ PALETTE_BY_KEY = {palette.key: palette for palette in PALETTES}
 
 # Thème en cours : lu par `couleur()` à chaque dessin, changé par `activate()`.
 _current = PALETTES[0]
+_ROLE = re.compile(r"\$([a-z][a-z-]*)")
 
 
 def current() -> Palette:
@@ -200,40 +192,37 @@ def activate(key: str) -> Palette:
     return _current
 
 
-def couleur(text: str) -> str:
-    """Le style `text` (écrit en Catppuccin) dans les couleurs du thème en cours."""
-    if _current.key == "catppuccin":
-        return text
-    # Un seul passage : une couleur déjà traduite ne doit pas l'être deux fois.
-    colors = _current.colors
-    return _HEX.sub(
-        lambda m: colors[ROLE_OF_HEX[m.group(0)]] if m.group(0) in ROLE_OF_HEX else m.group(0),
-        text,
-    )
+def couleur(style: str) -> str:
+    """Style Rich où chaque `$rôle` est remplacé par sa couleur du thème en cours."""
+    roles = _current.roles()
+    return _ROLE.sub(lambda m: roles[m.group(1)], style)
 
 
 def textual_theme(palette: Palette) -> Theme:
-    """Thème Textual du palette : ses couleurs + les variables `$lb-<rôle>`."""
-    variables = {f"lb-{role}": value for role, value in palette.colors.items()}
-    name = f"logbook-{palette.key}"
-    if palette.textual_base:
-        base = BUILTIN_THEMES[palette.textual_base]
-        return replace(base, name=name, variables={**base.variables, **variables})
-    colors = palette.colors
+    """Thème Textual construit sur les mêmes rôles : ses propres widgets (touches
+    du bas, boutons, listes déroulantes) suivent donc le thème eux aussi."""
+    roles = palette.roles()
     return Theme(
-        name=name,
-        primary=colors["blue"],
-        secondary=colors["mauve"],
-        accent=colors["peach"],
-        foreground=colors["text"],
-        background=colors["base"],
-        surface=colors["mantle"],
-        panel=colors["surface0"],
-        success=colors["green"],
-        warning=colors["yellow"],
-        error=colors["red"],
+        name=f"logbook-{palette.key}",
+        primary=palette.primary,
+        secondary=palette.secondary,
+        # L'accent de Textual colore les touches du bas : avec Catppuccin, il
+        # était orange, d'où des touches orange partout. Il suit le principal.
+        accent=palette.primary,
+        foreground=palette.text,
+        background=palette.bg,
+        surface=palette.panel,
+        panel=palette.element,
+        boost=palette.element,
+        success=palette.success,
+        warning=palette.warning,
+        error=palette.error,
         dark=palette.dark,
-        variables=variables,
+        variables={
+            **{f"lb-{role}": value for role, value in roles.items()},
+            "footer-key-foreground": palette.primary,
+            "footer-description-foreground": roles["text-soft"],
+        },
     )
 
 
