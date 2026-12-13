@@ -269,6 +269,30 @@ def save_panels(panels: dict[str, bool]) -> None:
         pass
 
 
+def _place_path() -> Path:
+    return _config_path().with_name("dernier")
+
+
+def saved_place() -> tuple[int, str] | None:
+    """Dernier module et dernier chapitre visités (13/12, Divin : savoir où
+    on en était sans chercher), dans ~/.config/logbook/dernier : le numéro
+    du module, puis le nom du chapitre."""
+    try:
+        number, _, chapter = _place_path().read_text(encoding="utf-8").partition("\n")
+        return int(number), chapter.strip()
+    except (OSError, ValueError):
+        return None
+
+
+def save_place(number: int, chapter: str) -> None:
+    path = _place_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{number}\n{chapter}\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
 def save_key(key: str) -> None:
     path = _config_path()
     try:
