@@ -257,7 +257,9 @@ def saved_panels() -> dict[str, bool]:
               # par défaut doit donc être True.
               "strong_boxes": True,
               # Colonne « 62 j » (jours restants du time-box) dans la liste.
-              "timebox_column": True}
+              "timebox_column": True,
+              # Propositions de complétion pendant la saisie d'une entrée.
+              "completion": True}
     try:
         hidden = _panels_path().read_text(encoding="utf-8").split()
     except OSError:
