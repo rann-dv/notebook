@@ -107,6 +107,7 @@ class Lecture(ScrollView, can_focus=True):
         Binding("g,home", "extremite(0)", "Début", show=False),
         Binding("G,shift+g,end", "extremite(1)", "Fin", show=False),
         Binding("enter,tab", "plie", "Plier le titre"),
+        Binding("c", "carte_cote", "Mini-carte à gauche / à droite"),
         Binding("K,shift+k", "titre(-1)", "Titre précédent", show=False),
         Binding("L,shift+l", "titre(1)", "Titre suivant", show=False),
     ]
@@ -141,9 +142,24 @@ class Lecture(ScrollView, can_focus=True):
         """Largeur réellement dessinable : sans la barre de défilement verticale."""
         return self.scrollable_content_region.width or self.size.width
 
+    def _carte_a_gauche(self) -> bool:
+        return self.app.module_panels.get("reader_map_left", True) if hasattr(self.app, "module_panels") else True
+
     def _colonne(self) -> tuple[int, int]:
-        """(retrait, largeur) : toute la largeur, du retrait de 9 à deux colonnes du bord, comme Aether."""
-        return RETRAIT, max(20, self._utile() - RETRAIT - 2)
+        """(retrait, largeur) : toute la largeur, du retrait de 9 à deux colonnes du bord, comme Aether. Mini-carte à
+        droite : le texte garde sa place, la carte prend les MARGE dernières colonnes."""
+        droite = 2 if self._carte_a_gauche() else MARGE + 1
+        return RETRAIT, max(20, self._utile() - RETRAIT - droite)
+
+    def action_carte_cote(self) -> None:
+        """c : la mini-carte des titres passe de gauche à droite et inversement (20/12, Divin), retenu d'un
+        lancement à l'autre avec les autres réglages d'affichage (~/.config/logbook/panneaux)."""
+        from .themes import save_panels
+
+        panneaux = self.app.module_panels
+        panneaux["reader_map_left"] = not panneaux.get("reader_map_left", True)
+        save_panels(panneaux)
+        self._construit()
 
     def _construit(self) -> None:
         self._largeur = self._utile()
@@ -324,7 +340,8 @@ class Lecture(ScrollView, can_focus=True):
         marge = self._carte_cache[1].get(y, Text(""))
         marge = marge.copy()
         marge.truncate(MARGE, pad=True)
-        ligne.append_text(marge)
+        a_gauche = self._carte_a_gauche()
+        ligne.append_text(marge if a_gauche else Text(" " * MARGE))
         if index < len(self.lignes):
             contenu = self.lignes[index].texte.copy()
             if index == self.curseur:
@@ -334,7 +351,12 @@ class Lecture(ScrollView, can_focus=True):
                 contenu.stylize(_t("on $border"))
             else:
                 contenu = Text.assemble("  ", contenu)
+            if not a_gauche:
+                contenu.truncate(largeur - 2 * MARGE, pad=True)    # le contenu s'arrête où commence la carte
             ligne.append_text(contenu)
+        if not a_gauche:
+            ligne.truncate(largeur - MARGE, pad=True)
+            ligne.append_text(marge)
         ligne.truncate(largeur, pad=True)
         segments = list(ligne.render(self.app.console))
         return Strip(segments, largeur).apply_style(fond)

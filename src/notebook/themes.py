@@ -258,6 +258,8 @@ def saved_panels() -> dict[str, bool]:
               "strong_boxes": True,
               # Colonne « 62 j » (jours restants du time-box) dans la liste.
               "timebox_column": True,
+              # Mini-carte des titres du lecteur de cours à gauche (True, comme Aether) ou à droite (False), touche c.
+              "reader_map_left": True,
               # Propositions de complétion pendant la saisie d'une entrée.
               "completion": True}
     try:
