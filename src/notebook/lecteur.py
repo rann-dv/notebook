@@ -94,6 +94,7 @@ class Ligne:
     texte: Text
     titre: int = -1       # index du titre si la ligne EST un titre
     section: int = -1     # index du titre sous lequel elle se trouve
+    marge: bool = False   # ligne posée deux colonnes plus à gauche que le texte (le titre du fichier, colonne 7)
 
 
 class Lecture(ScrollView, can_focus=True):
@@ -115,8 +116,10 @@ class Lecture(ScrollView, can_focus=True):
     Lecture { height: 1fr; background: $lb-bg; }
     """
 
-    def __init__(self, source: str, **kwargs) -> None:
+    def __init__(self, source: str, nom: str = "", **kwargs) -> None:
         super().__init__(**kwargs)
+        self.nom = nom
+        self._premier = True
         self.brut = _sans_entete(source)
         self.plies: set[int] = set()
         self.lignes: list[Ligne] = []
@@ -159,6 +162,11 @@ class Lecture(ScrollView, can_focus=True):
             for n, morceau in enumerate(texte.wrap(console, max(10, largeur_ligne))):
                 ajoute(Text.assemble((tete if n == 0 else suite) or Text(""), morceau))
 
+        # le nom du fichier en tête, comme Aether : une ligne vide, puis « ▣ nom » colonne 7, deux colonnes avant le texte
+        if self.nom:
+            ajoute(Text(""))
+            lignes.append(Ligne(Text.assemble(("▣ ", _t("$primary")), (self.nom, _t("bold $text"))), marge=True))
+            ajoute(Text(""))
         # Aether rend le fichier ligne à ligne : pas de paragraphes fusionnés, les lignes vides gardées telles quelles
         i, brut = 0, self.brut
         while i < len(brut):
@@ -246,6 +254,10 @@ class Lecture(ScrollView, can_focus=True):
         self._retrait = retrait
         self._largeur_col = largeur
         self.curseur = min(self.curseur, max(0, len(lignes) - 1))
+        if self._premier:
+            # à l'ouverture, le curseur sur le premier titre (Aether), pas sur le nom du fichier
+            self._premier = False
+            self.curseur = next((n for n, l in enumerate(lignes) if l.titre >= 0), 0)
         self.virtual_size = Size(self._largeur, len(lignes))
         self.refresh()
         self.screen.etat()
@@ -318,7 +330,9 @@ class Lecture(ScrollView, can_focus=True):
         ligne.append_text(marge)
         if index < len(self.lignes):
             contenu = self.lignes[index].texte.copy()
-            if index == self.curseur:
+            if self.lignes[index].marge:
+                pass                                    # colonne 7 : pas de place réservée au ▶
+            elif index == self.curseur:
                 # ligne du curseur d'Aether : ▶ orange (warning), aplat border du ▶ jusqu'au bord
                 contenu = Text.assemble(("▶ ", _t("$warning")), contenu)
                 contenu.truncate(largeur - MARGE, pad=True)
@@ -401,7 +415,7 @@ class LecteurScreen(Screen):
         self.mots = len(re.findall(r"\w+", "\n".join(_sans_entete(self.source))))
 
     def compose(self) -> ComposeResult:
-        yield Lecture(self.source, id="lecture")
+        yield Lecture(self.source, nom=self.chemin.stem, id="lecture")
         yield Static("", id="lecteur-etat")
 
     def on_mount(self) -> None:
