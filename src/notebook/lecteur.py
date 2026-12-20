@@ -150,6 +150,7 @@ class Lecture(ScrollView, can_focus=True):
         Binding("G,shift+g,end", "extremite(1)", "Fin", show=False),
         Binding("enter,tab", "plie", "Plier le titre"),
         Binding("c", "carte_cote", "Mini-carte à gauche / à droite"),
+        Binding("t", "tableaux_largeur", "Tableaux pleine largeur / au contenu"),
         Binding("K,shift+k", "titre(-1)", "Titre précédent", show=False),
         Binding("L,shift+l", "titre(1)", "Titre suivant", show=False),
     ]
@@ -184,8 +185,22 @@ class Lecture(ScrollView, can_focus=True):
         """Largeur réellement dessinable : sans la barre de défilement verticale."""
         return self.scrollable_content_region.width or self.size.width
 
+    def _reglage(self, nom: str) -> bool:
+        """Un réglage d'affichage du lecteur (~/.config/logbook/panneaux), vrai par défaut."""
+        return self.app.module_panels.get(nom, True) if hasattr(self.app, "module_panels") else True
+
     def _carte_a_gauche(self) -> bool:
-        return self.app.module_panels.get("reader_map_left", True) if hasattr(self.app, "module_panels") else True
+        return self._reglage("reader_map_left")
+
+    def action_tableaux_largeur(self) -> None:
+        """t : tableaux sur toute la largeur ou à la largeur de leur contenu (20/12, Divin), retenu."""
+        from .themes import save_panels
+
+        panneaux = self.app.module_panels
+        panneaux["reader_full_tables"] = not panneaux.get("reader_full_tables", True)
+        save_panels(panneaux)
+        self._construit()
+        self.app.notify("Tableaux : " + ("toute la largeur." if panneaux["reader_full_tables"] else "largeur du contenu."), timeout=2)
 
     def _colonne(self) -> tuple[int, int]:
         """(retrait, largeur) de la colonne de texte : 9 colonnes de marge de chaque côté."""
@@ -371,7 +386,7 @@ class Lecture(ScrollView, can_focus=True):
         # trop étroit : toute la largeur, d'une marge à l'autre (20/12, Divin) ; la place en plus est répartie en
         # proportion de chaque colonne, le reste de la division aux premières
         reste = largeur - (sum(largeurs) + 3 * colonnes + 1)
-        if reste > 0:
+        if reste > 0 and self._reglage("reader_full_tables"):
             total = sum(largeurs) or 1
             ajouts = [reste * w // total for w in largeurs]
             for c in range(reste - sum(ajouts)):

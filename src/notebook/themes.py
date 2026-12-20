@@ -260,6 +260,8 @@ def saved_panels() -> dict[str, bool]:
               "timebox_column": True,
               # Mini-carte des titres du lecteur de cours à gauche (True, comme Aether) ou à droite (False), touche c.
               "reader_map_left": True,
+              # Tableaux du lecteur sur toute la largeur (True) ou à la largeur de leur contenu (False), touche t.
+              "reader_full_tables": True,
               # Propositions de complétion pendant la saisie d'une entrée.
               "completion": True}
     try:
