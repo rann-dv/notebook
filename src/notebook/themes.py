@@ -59,19 +59,23 @@ class Palette:
     border_subtle: str
     border_dimmest: str
     dark: bool = True
+    # Fond d'une rangée sélectionnée, quand `border` (sa valeur par défaut) est trop clair pour en servir : avec
+    # Tokyo Night, border #737aa2 était presque la couleur du texte atténué, la ligne du curseur devenait illisible
+    # dans les menus comme dans le lecteur (20/12, Divin).
+    selection: str = ""
 
     def roles(self) -> dict[str, str]:
         """Les 16 rôles, plus trois couleurs qui s'en déduisent."""
         values = {
             field.name.replace("_", "-"): getattr(self, field.name)
             for field in fields(self)
-            if field.name not in ("key", "label", "dark")
+            if field.name not in ("key", "label", "dark", "selection")
         }
         # Libellés un cran sous le texte (STATUT, aides de saisie) : Myx n'a
         # que texte / atténué, logbook a besoin d'un palier entre les deux.
         values["text-soft"] = _mix(self.muted, self.text, 0.62)
         # Fond d'une rangée sélectionnée : un cran au-dessus d'« element ».
-        values["selection"] = self.border
+        values["selection"] = self.selection or self.border
         # Voile derrière une fenêtre modale.
         values["veil"] = _mix(self.bg, "#000000", 0.4)
         return values
@@ -103,6 +107,8 @@ PALETTES: tuple[Palette, ...] = (
         bg="#1a1b26", panel="#1e2030", element="#222436",
         border="#737aa2", border_active="#9099b2",
         border_subtle="#545c7e", border_dimmest="#2a2c41",
+        # bg_visual de Tokyo Night (moon) : la sélection de NeoVim dans ce thème
+        selection="#2d3f76",
     ),
     Palette(
         "rosepine", "Rosé Pine",

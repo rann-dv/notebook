@@ -676,7 +676,8 @@ class Lecture(ScrollView, can_focus=True):
                 contenu = Text.assemble(("▶ ", _t("$warning")), contenu)
                 # l'aplat s'arrête à la marge droite, comme le texte (20/12, Divin), pas au bord de la fenêtre
                 contenu.truncate(largeur - MARGE - RETRAIT, pad=True)
-                contenu.stylize(_t("on $border"))
+                # rôle selection, pas border : border sert aux traits et peut être clair (Tokyo Night)
+                contenu.stylize(_t("on $selection"))
                 if self.mode != "lecture" and self._pos and self._pos[0] == index:
                     # le curseur d'édition : bloc en ÉDITION, vert en INSERTION (le curseur du terminal reste caché)
                     x = 2 + self._pos[1]
