@@ -113,7 +113,7 @@ class Saisie(ModalScreen[str | None]):
 
     def on_key(self, event) -> None:
         touche = event.key
-        car = event.character if event.is_printable and event.character else None
+        car = event.character if event.is_printable and event.character and "+" not in event.key else None
         if touche == "escape":
             return
         event.stop()
@@ -359,7 +359,9 @@ class Explorateur(Widget, can_focus=True):
     # ── touches ───────────────────────────────────────────────────────────────────────────────
     def on_key(self, event) -> None:
         touche = event.key
-        car = event.character if event.is_printable and event.character else None
+        # Alt+J arrive en vrai comme la touche « alt+j » AVEC le caractère « j » (parseur xterm de Textual) : sans ce filtre,
+        # Alt+M dans la barre ouvrait l élément au lieu de rendre la main au contenu.
+        car = event.character if event.is_printable and event.character and "+" not in event.key else None
         if self.saisie:
             if touche in ("escape", "enter"):
                 self.saisie = False

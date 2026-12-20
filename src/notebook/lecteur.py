@@ -1054,7 +1054,7 @@ class Lecture(ScrollView, can_focus=True):
 
     async def _on_key(self, event) -> None:
         touche = event.key
-        car = event.character if event.is_printable and event.character else None
+        car = event.character if event.is_printable and event.character and "+" not in event.key else None
         r = self.recherche
         traite = False
         if r and not r["fixee"]:

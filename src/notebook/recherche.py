@@ -221,7 +221,7 @@ class RechercheScreen(ModalScreen[tuple[Path, int] | None]):
     # ── touches ───────────────────────────────────────────────────────────────────────────────
     def on_key(self, event) -> None:
         touche = event.key
-        car = event.character if event.is_printable and event.character else None
+        car = event.character if event.is_printable and event.character and "+" not in event.key else None
         if touche in ("left", "right", "tab", "shift+tab"):
             self.onglet = "contenu" if self.onglet == "fichiers" else "fichiers"
             self._cherche()
