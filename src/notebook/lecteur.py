@@ -1200,7 +1200,9 @@ class LecteurScreen(Screen):
         self.query_one("#lecteur-corps").styles.height = "1fr"
         explorateur = self.query_one(Explorateur)
         # ouverte ou non, retenu d'un lancement à l'autre (et d'un cours à l'autre) avec les réglages du lecteur
-        explorateur.display = bool(getattr(self.app, "module_panels", {}).get("reader_explorer", False))
+        from .explorateur import etat
+
+        explorateur.display = etat()["ouverte"]
         self.query_one(Lecture).focus()
 
     # Espace e / f / s / « / » : comme <leader>e, <leader>ff, <leader>sg de LazyVim (20/12, Divin : « des trucs comme
@@ -1217,16 +1219,14 @@ class LecteurScreen(Screen):
 
     def _montre_explorateur(self, visible: bool) -> None:
         from .explorateur import Explorateur
-        from .themes import save_panels
 
         explorateur = self.query_one(Explorateur)
         explorateur.display = visible
         lecture = self.query_one(Lecture)
         lecture.refresh()                     # la mini-carte change de côté
-        panneaux = getattr(self.app, "module_panels", None)
-        if panneaux is not None:
-            panneaux["reader_explorer"] = visible
-            save_panels(panneaux)
+        from .explorateur import enregistre_etat
+
+        enregistre_etat(visible, explorateur.largeur)
 
     def action_vers_explorateur(self) -> None:
         """Alt+J : la barre latérale (ouverte au besoin) prend la main."""
@@ -1242,7 +1242,6 @@ class LecteurScreen(Screen):
     def action_explorateur(self) -> None:
         """Espace e : fermée → ouverte et active ; ouverte ailleurs → active ; active → fermée (LazyVim)."""
         from .explorateur import Explorateur
-        from .themes import save_panels
 
         explorateur = self.query_one(Explorateur)
         if explorateur.display and explorateur.has_focus:

@@ -33,7 +33,38 @@ from textual.widgets import Static
 
 from .themes import couleur as _t
 
-LARGEUR = 38
+LARGEUR = 38                      # largeur de départ (celle d'Aether) ; < et > la changent, retenue
+LARGEUR_MIN, LARGEUR_MAX = 24, 90
+
+
+def _etat_path() -> Path:
+    from .themes import _panels_path
+
+    return _panels_path().with_name("explorateur")
+
+
+def etat() -> dict:
+    """Barre ouverte ou non, et sa largeur : ~/.config/logbook/explorateur (« ouverte=1 », « largeur=38 »). À part du
+    fichier panneaux, qui ne retient que les cadres masqués : une barre OUVERTE n'y laissait aucune trace."""
+    valeurs = {"ouverte": False, "largeur": LARGEUR}
+    try:
+        for ligne in _etat_path().read_text(encoding="utf-8").splitlines():
+            cle, _, valeur = ligne.partition("=")
+            if cle == "ouverte":
+                valeurs["ouverte"] = valeur.strip() == "1"
+            elif cle == "largeur" and valeur.strip().isdigit():
+                valeurs["largeur"] = min(max(int(valeur), LARGEUR_MIN), LARGEUR_MAX)
+    except OSError:
+        pass
+    return valeurs
+
+
+def enregistre_etat(ouverte: bool, largeur: int) -> None:
+    try:
+        _etat_path().parent.mkdir(parents=True, exist_ok=True)
+        _etat_path().write_text(f"ouverte={int(ouverte)}\nlargeur={largeur}\n", encoding="utf-8")
+    except OSError:
+        pass
 DOSSIER, DOSSIER_OUVERT, COURS, INVITE = "\uf07b", "\uf07c", "\uf48a", "\uf105"
 
 
@@ -120,7 +151,8 @@ class Explorateur(Widget, can_focus=True):
         self.saisie = False
         self.choix = 0
         self.haut = 0
-        self.styles.width = LARGEUR
+        self.largeur = etat()["largeur"]
+        self.styles.width = self.largeur
         self.styles.height = "1fr"
         if self.actuel is not None:
             # comme Aether et NeoVim : l'arbre s'ouvre jusqu'au cours ouvert, posé dessus
@@ -183,7 +215,7 @@ class Explorateur(Widget, can_focus=True):
                 self._total_cache = self._total()
         rangs = self._cache
         bord = _t("$accent")
-        cadre = LARGEUR - 2           # la case de recherche, une colonne d'air de chaque côté
+        cadre = self.largeur - 2           # la case de recherche, une colonne d'air de chaque côté
         if y == 0:
             titre = " Explorer "
             gauche = (cadre - 2 - len(titre)) // 2
@@ -202,7 +234,7 @@ class Explorateur(Widget, can_focus=True):
             nombre = sum(1 for r in rangs if not r[1])
             fin = f"[ {nombre} · A→Z ]"
             ligne = Text.assemble(("  > ", _t("$text")), ("COURS", _t("bold $text")), " ")
-            ligne.append("-" * max(1, LARGEUR - len(ligne.plain) - len(fin) - 1) + fin, style=_t("$text"))
+            ligne.append("-" * max(1, self.largeur - len(ligne.plain) - len(fin) - 1) + fin, style=_t("$text"))
         elif y < 6:
             ligne = Text("")
         else:
@@ -226,11 +258,11 @@ class Explorateur(Widget, can_focus=True):
                     ligne.append(COURS + " ", style=_t("$primary" if choisi else "$muted"))
                 ligne.append_text(nom)
                 if choisi:
-                    ligne.truncate(LARGEUR, pad=True)
+                    ligne.truncate(self.largeur, pad=True)
                     ligne.stylize(_t("bold on $selection"))
-        ligne.truncate(LARGEUR, pad=True)
+        ligne.truncate(self.largeur, pad=True)
         ligne.stylize_before(fond)
-        return Strip(list(ligne.render(self.app.console)), LARGEUR).apply_style(Style.parse(fond))
+        return Strip(list(ligne.render(self.app.console)), self.largeur).apply_style(Style.parse(fond))
 
     def _rafraichit(self) -> None:
         for cache in ("_cache",) + (("_total_cache",) if not self.filtre else ()):
@@ -353,15 +385,18 @@ class Explorateur(Widget, can_focus=True):
                     self.choix = next((n for n, r in enumerate(rangs) if r[0] == chemin.parent), 0)
             elif car == "m" or touche in ("right", "enter"):
                 if dossier:
+                    # M ouvre, J ferme (20/12, Divin) : M sur un dossier déjà ouvert ne le referme plus
                     if chemin != self.racine:
-                        if self._ouvert(chemin):
-                            self.ouverts = {o for o in self.ouverts if o.resolve() != chemin.resolve()}
-                        else:
-                            self.ouverts.add(chemin)
+                        self.ouverts.add(chemin)
                 else:
                     self.post_message(self.Ouvre(chemin))
             elif car == "/":
                 self.saisie = True
+            elif car in ("<", ">"):
+                # largeur de la barre, deux colonnes à la fois, comme Ctrl+W < / > dans NeoVim ; retenue
+                self.largeur = min(max(self.largeur + (2 if car == ">" else -2), LARGEUR_MIN), LARGEUR_MAX)
+                self.styles.width = self.largeur
+                enregistre_etat(bool(self.display), self.largeur)
             elif car in ("n", "N"):
                 self._nouveau(chemin, dossier, car == "N")
             elif car == "r":
