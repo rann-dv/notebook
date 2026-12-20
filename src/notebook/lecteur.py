@@ -303,13 +303,6 @@ class Lecture(ScrollView, can_focus=True):
         return self.app.module_panels.get(nom, True) if hasattr(self.app, "module_panels") else True
 
     def _carte_a_gauche(self) -> bool:
-        # explorateur ouvert : la mini-carte passe à droite, la barre latérale occupe la gauche (20/12, Divin) ; le
-        # réglage enregistré (Espace u c) reste tel quel
-        try:
-            if self.screen.query_one("#explorateur").display:
-                return False
-        except Exception:
-            pass
         return self._reglage("reader_map_left")
 
     def action_tableaux_style(self) -> None:
@@ -1230,11 +1223,8 @@ class LecteurScreen(Screen):
         Binding("i", "editer", "Éditer le cours"),
         Binding("ctrl+s", "enregistre", "Enregistrer", show=False),
         Binding("ctrl+k", "recherche", "Chercher dans tous les cours"),
-        # Alt+J / Alt+M : barre latérale ↔ contenu, comme les panneaux du reste de logbook (J gauche, M droite)
-        Binding("alt+j", "vers_explorateur", "Barre latérale", show=False),
-        Binding("alt+m", "vers_contenu", "Contenu", show=False),
-        Binding("ctrl+left", "largeur_barre(-2)", "Barre latérale plus étroite", show=False),
-        Binding("ctrl+right", "largeur_barre(2)", "Barre latérale plus large", show=False),
+        # Alt+J : l'explorateur flottant (Alt+M ou Échap le referme), comme le passage aux panneaux de gauche ailleurs
+        Binding("alt+j", "explorateur", "Explorateur", show=False),
         # Maj+J / Maj+M : onglet précédent / suivant, le Maj+H / Maj+L de LazyVim sur les touches de Divin (K et L
         # majuscules sont déjà le titre précédent / suivant)
         Binding("J,shift+j", "onglet(-1)", "Onglet précédent", show=False),
@@ -1265,12 +1255,7 @@ class LecteurScreen(Screen):
         # colonne 7, ligne vide, comme l'en-tête d'Aether
         from textual.containers import Horizontal, Vertical
 
-        from .explorateur import Explorateur
-
-        racine = getattr(self.store, "notes_root", None) or self.chemin.parent
-        # la barre latérale à gauche (Espace e), toute la hauteur sauf la barre d'état, comme dans NeoVim
         with Horizontal(id="lecteur-corps"):
-            yield Explorateur(racine, self.chemin, id="explorateur")
             with Vertical(id="lecteur-page"):
                 yield Onglets(id="lecteur-onglets")
                 yield Static(Text.assemble(
@@ -1280,14 +1265,7 @@ class LecteurScreen(Screen):
         yield Static("", id="lecteur-etat")
 
     def on_mount(self) -> None:
-        from .explorateur import Explorateur
-
         self.query_one("#lecteur-corps").styles.height = "1fr"
-        explorateur = self.query_one(Explorateur)
-        # ouverte ou non, retenu d'un lancement à l'autre (et d'un cours à l'autre) avec les réglages du lecteur
-        from .explorateur import etat
-
-        explorateur.display = etat()["ouverte"]
         tampons = self.tampons()
         if not any(t.resolve() == self.chemin.resolve() for t in tampons):
             # un nouveau cours s'ajoute juste après celui qu'on quitte, comme dans NeoVim
@@ -1310,55 +1288,18 @@ class LecteurScreen(Screen):
     def focus_lecture(self) -> None:
         self.query_one(Lecture).focus()
 
-    def _montre_explorateur(self, visible: bool) -> None:
-        from .explorateur import Explorateur
-
-        explorateur = self.query_one(Explorateur)
-        explorateur.display = visible
-        lecture = self.query_one(Lecture)
-        lecture.refresh()                     # la mini-carte change de côté
-        from .explorateur import enregistre_etat
-
-        enregistre_etat(visible, explorateur.largeur)
-
-    def action_vers_explorateur(self) -> None:
-        """Alt+J : la barre latérale (ouverte au besoin) prend la main."""
-        from .explorateur import Explorateur
-
-        if not self.query_one(Explorateur).display:
-            self._montre_explorateur(True)
-        self.query_one(Explorateur).focus()
-
-    def action_largeur_barre(self, pas: int) -> None:
-        from .explorateur import Explorateur
-
-        explorateur = self.query_one(Explorateur)
-        if explorateur.display:
-            explorateur.elargit(pas)
-
-    def action_vers_contenu(self) -> None:
-        self.focus_lecture()
-
     def action_explorateur(self) -> None:
-        """Espace e : fermée → ouverte et active ; ouverte ailleurs → active ; active → fermée (LazyVim)."""
+        """Espace e / Alt+J : l'explorateur flottant, posé sur le cours ouvert."""
         from .explorateur import Explorateur
 
-        explorateur = self.query_one(Explorateur)
-        if explorateur.display and explorateur.has_focus:
-            self._montre_explorateur(False)
-            self.focus_lecture()
-        else:
-            self._montre_explorateur(True)
-            explorateur.focus()
+        racine = getattr(self.store, "notes_root", None) or self.chemin.parent
+        self.app.push_screen(Explorateur(Path(racine), self.chemin),
+                             lambda chemin: self._ouvre_resultat((chemin, None)) if chemin else self.query_one(Onglets).refresh())
 
     def action_cherche_ici(self) -> None:
         lecture = self.query_one(Lecture)
         lecture.focus()
         lecture.ouvre_recherche(1)
-
-    def on_explorateur_ouvre(self, message) -> None:
-        # depuis l'arbre : pas de ligne visée, le cours s'ouvre sur son premier titre
-        self._ouvre_resultat((message.chemin, None))
 
     def etat(self) -> None:
         """Barre d'état façon Aether : marque, mode, nom du cours… à droite mots, pourcentage, touches."""
