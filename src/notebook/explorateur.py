@@ -33,7 +33,7 @@ from textual.widgets import Static
 
 from .themes import couleur as _t
 
-LARGEUR = 38                      # largeur de départ (celle d'Aether) ; < et > la changent, retenue
+LARGEUR = 38                      # largeur de départ (celle d'Aether) ; Ctrl+← / Ctrl+→ la changent, retenue
 LARGEUR_MIN, LARGEUR_MAX = 24, 90
 
 
@@ -392,11 +392,6 @@ class Explorateur(Widget, can_focus=True):
                     self.post_message(self.Ouvre(chemin))
             elif car == "/":
                 self.saisie = True
-            elif car in ("<", ">"):
-                # largeur de la barre, deux colonnes à la fois, comme Ctrl+W < / > dans NeoVim ; retenue
-                self.largeur = min(max(self.largeur + (2 if car == ">" else -2), LARGEUR_MIN), LARGEUR_MAX)
-                self.styles.width = self.largeur
-                enregistre_etat(bool(self.display), self.largeur)
             elif car in ("n", "N"):
                 self._nouveau(chemin, dossier, car == "N")
             elif car == "r":
@@ -417,6 +412,12 @@ class Explorateur(Widget, can_focus=True):
         event.stop()
         event.prevent_default()
         self._rafraichit()
+
+    def elargit(self, pas: int) -> None:
+        """Ctrl+← / Ctrl+→ (20/12, Divin) : la largeur, deux colonnes à la fois, retenue au redémarrage."""
+        self.largeur = min(max(self.largeur + pas, LARGEUR_MIN), LARGEUR_MAX)
+        self.styles.width = self.largeur
+        enregistre_etat(bool(self.display), self.largeur)
 
     def on_focus(self) -> None:
         self.refresh()

@@ -1156,6 +1156,8 @@ class LecteurScreen(Screen):
         # Alt+J / Alt+M : barre latérale ↔ contenu, comme les panneaux du reste de logbook (J gauche, M droite)
         Binding("alt+j", "vers_explorateur", "Barre latérale", show=False),
         Binding("alt+m", "vers_contenu", "Contenu", show=False),
+        Binding("ctrl+left", "largeur_barre(-2)", "Barre latérale plus étroite", show=False),
+        Binding("ctrl+right", "largeur_barre(2)", "Barre latérale plus large", show=False),
         Binding("q,escape", "quitter", "Quitter → questionnaire"),
         Binding("Q,shift+q", "quitter_sans_quiz", "Quitter sans questionnaire", show=False),
     ]
@@ -1235,6 +1237,13 @@ class LecteurScreen(Screen):
         if not self.query_one(Explorateur).display:
             self._montre_explorateur(True)
         self.query_one(Explorateur).focus()
+
+    def action_largeur_barre(self, pas: int) -> None:
+        from .explorateur import Explorateur
+
+        explorateur = self.query_one(Explorateur)
+        if explorateur.display:
+            explorateur.elargit(pas)
 
     def action_vers_contenu(self) -> None:
         self.focus_lecture()
