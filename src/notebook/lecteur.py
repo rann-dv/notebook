@@ -11,7 +11,10 @@ En quittant (q / Échap) : le questionnaire de fin de cours s'il y a des questio
 
 from __future__ import annotations
 
+import os
 import re
+import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -61,7 +64,24 @@ _CALLOUTS = {
 }
 
 
+_COLORES: dict[tuple, list[Text]] = {}
+
+
 def _colore(code: list[str], langage: str) -> list[Text]:
+    """Mémorisé par bloc (texte, langage, thème) : en édition le lecteur se reconstruit à chaque touche, et Pygments
+    prenait 80 % des 95 ms d'une reconstruction du plus gros cours (812 lignes). Copies rendues : l'appelant les
+    rogne et les colore."""
+    from .themes import current
+
+    cle = (tuple(code), langage, current().key)
+    if cle not in _COLORES:
+        if len(_COLORES) > 500:
+            _COLORES.clear()
+        _COLORES[cle] = _colore_brut(code, langage)
+    return [texte.copy() for texte in _COLORES[cle]]
+
+
+def _colore_brut(code: list[str], langage: str) -> list[Text]:
     """Coloration syntaxique par RÔLES du thème (pas les couleurs de Pygments) : mots-clés primary, chaînes success,
     nombres warning, fonctions et noms intégrés info, commentaires muted, le reste en texte."""
     try:
@@ -121,14 +141,92 @@ def en_ligne(source: str, style: str = "$text") -> Text:
     return texte
 
 
-def _sans_entete(source: str) -> list[str]:
-    """Le frontmatter ne se lit pas (frontmatter_hidden d'Aether). Les commentaires HTML, eux, s'affichent tels quels :
-    Aether les montre (le « Lu par logbook » du bloc Progression compris)."""
+def _decoupe(source: str) -> tuple[str, list[str]]:
+    """(frontmatter tel quel, lignes du corps). Le frontmatter ne se lit pas (frontmatter_hidden d'Aether) mais
+    l'édition doit le réécrire à l'identique en enregistrant."""
+    corps = source
     if source.startswith("---\n"):
         fin = source.find("\n---", 4)
         if fin != -1:
-            source = source[fin + 4:].lstrip("\n")
-    return source.splitlines()
+            corps = source[fin + 4:].lstrip("\n")
+    return source[:len(source) - len(corps)], corps.splitlines()
+
+
+def _sans_entete(source: str) -> list[str]:
+    """Le frontmatter ne se lit pas (frontmatter_hidden d'Aether). Les commentaires HTML, eux, s'affichent tels quels :
+    Aether les montre (le « Lu par logbook » du bloc Progression compris)."""
+    return _decoupe(source)[1]
+
+
+def en_ligne_brut(source: str, style: str = "$text") -> Text:
+    """La ligne en cours d'édition : les MÊMES caractères que le fichier (le curseur tombe donc pile sur sa colonne),
+    mais mis en forme comme en lecture ; seules les marques (** ` [ ]( ) apparaissent en plus, estompées en muted.
+    Ainsi la ligne éditée reste lisible au lieu de devenir une bouillie de symboles (20/12, Divin)."""
+    texte = Text(style=_t(style))
+    marque = _t("$muted")
+    position = 0
+    for m in _EN_LIGNE.finditer(source):
+        texte.append(source[position:m.start()])
+        bout = m.group(0)
+        if bout.startswith("`"):
+            texte.append("`", style=marque)
+            texte.append(bout[1:-1], style=_t(CODE))
+            texte.append("`", style=marque)
+        elif bout.startswith(("**", "__", "==")):
+            texte.append(bout[:2], style=marque)
+            texte.append(bout[2:-2], style=_t("$bg on $warning") if bout.startswith("==") else "bold")
+            texte.append(bout[-2:], style=marque)
+        elif bout.startswith("[["):
+            texte.append("[[", style=marque)
+            texte.append(bout[2:-2], style=_t("underline $info"))
+            texte.append("]]", style=marque)
+        elif bout.startswith("["):
+            fin = bout.index("]")
+            texte.append("[", style=marque)
+            texte.append(bout[1:fin], style=_t("underline $info"))
+            texte.append(bout[fin:], style=marque)
+        else:
+            texte.append(bout[0], style=marque)
+            texte.append(bout[1:-1], style="italic")
+            texte.append(bout[-1], style=marque)
+        position = m.end()
+    texte.append(source[position:])
+    return texte
+
+
+def _brut_stylise(ligne: str) -> Text:
+    """La ligne brute sous le curseur d'édition, avec les couleurs de l'élément qu'elle forme en lecture (titre,
+    puce, citation…). Une tabulation compte pour une espace : un caractère du fichier = une colonne à l'écran."""
+    s = ligne.replace("\t", " ")
+    m = _TITRE.match(s)
+    if m:
+        k = len(m.group(1))
+        return Text.assemble((s[:k], _t("$muted")), en_ligne_brut(s[k:], f"bold {_couleur_titre(k)}"))
+    if _TRAIT.match(s) or _CLOTURE.match(s):
+        return Text(s, style=_t("$muted"))
+    if s.lstrip().startswith(">"):
+        k = s.index(">") + 1
+        return Text.assemble((s[:k], _t("$border")), en_ligne_brut(s[k:], "italic $muted"))
+    p = _PUCE.match(s)
+    if p:
+        return Text.assemble(
+            p.group(1), (p.group(2), _t("$secondary")), p.group(3), (p.group(4) or "", _t("$secondary")),
+            en_ligne_brut(p.group(5)),
+        )
+    return en_ligne_brut(s)
+
+
+def _suite_liste(avant: str) -> str:
+    """Entrée en insertion au bout d'une puce, d'un numéro ou d'une citation : la ligne suivante repart avec la même
+    marque (numéro + 1, case vide), comme dans Notion."""
+    p = _PUCE.match(avant)
+    if p:
+        marque = p.group(2)
+        if marque[0].isdigit():
+            marque = f"{int(marque[:-1]) + 1}{marque[-1]}"
+        return p.group(1) + marque + p.group(3) + ("[ ] " if p.group(4) else "")
+    q = re.match(r"^\s*>\s?", avant)
+    return q.group(0) if q else ""
 
 
 @dataclass
@@ -163,9 +261,19 @@ class Lecture(ScrollView, can_focus=True):
         super().__init__(**kwargs)
         self.nom = nom
         self._premier = True
-        self.brut = _sans_entete(source)
-        # lignes de frontmatter retirées en tête : l'éditeur, lui, montre le fichier entier
-        self.decalage = len(source.splitlines()) - len(self.brut)
+        self.entete, self.brut = _decoupe(source)
+        self.fin_ligne = source.endswith("\n")
+        # LECTURE / ÉDITION / INSERTION (20/12, Divin) : l'édition se fait SUR le rendu du lecteur ; seule la ligne
+        # sous le curseur montre ses marques markdown, tout le reste (tableaux, blocs de code…) reste rendu
+        self.mode = "lecture"
+        self.ligne_ed, self.col_ed = 0, 0
+        self.modifie = False
+        self._pos: tuple[int, int] | None = None      # (ligne affichée, colonne) du curseur d'édition
+        self._annule: list[tuple[list[str], int, int]] = []
+        self._refait: list[tuple[list[str], int, int]] = []
+        self._attente = ""         # d en attente de dd
+        self._registre: list[str] = []
+        self._dernier_j = 0.0
         self.plies: set[int] = set()
         self.lignes: list[Ligne] = []
         self.titres: list[tuple[int, str]] = []      # (niveau, texte) de chaque titre, dans l'ordre
@@ -239,12 +347,31 @@ class Lecture(ScrollView, can_focus=True):
         titres: list[tuple[int, str]] = []
         section = -1
         cache_niveau = None          # niveau d'un titre plié : on saute jusqu'au titre de niveau égal ou supérieur
+        edite = self.mode != "lecture"
+        plies = set() if edite else self.plies       # en édition tout est déplié : le curseur passe partout
+        actif: list[tuple[int, int] | None] = [None]
 
         origine = [0]           # ligne brute en cours : un bloc (code, tableau, citation) renvoie à sa première ligne
 
         def ajoute(texte: Text, **champs) -> None:
             champs.setdefault("source", origine[0])
             lignes.append(Ligne(texte, section=section, **champs))
+
+        def emet_actif(texte: Text, **champs) -> None:
+            """La ligne éditée, coupée net à la largeur (pas aux mots) : la colonne du curseur se calcule alors
+            sans ambiguïté, une ligne de fichier = des tranches de largeur fixe."""
+            n = len(texte.plain)
+            morceaux = list(texte.divide(range(largeur, n, largeur))) if n > largeur else [texte]
+            sous, x = divmod(self.col_ed, largeur)
+            while len(morceaux) <= sous:
+                morceaux.append(Text(""))
+            for k, morceau in enumerate(morceaux):
+                ajoute(morceau, **(champs if k == 0 else {}))
+                if k == sous:
+                    actif[0] = (len(lignes) - 1, x)
+
+        def repere(x: int) -> None:
+            actif[0] = (len(lignes) - 1, x)
 
         def enveloppe(texte: Text, largeur_ligne: int, tete: Text | None = None, suite: Text | None = None) -> None:
             for n, morceau in enumerate(texte.wrap(console, max(10, largeur_ligne))):
@@ -255,6 +382,15 @@ class Lecture(ScrollView, can_focus=True):
         while i < len(brut):
             ligne = brut[i]
             origine[0] = i
+            if edite and i == self.ligne_ed and not _CLOTURE.match(ligne) and not ligne.lstrip().startswith("|"):
+                # la ligne éditée (hors tableau et bloc de code, qui la dessinent chez eux) : brute mais colorée
+                m = _TITRE.match(ligne)
+                if m:
+                    titres.append((len(m.group(1)), m.group(2)))
+                    section = len(titres) - 1
+                emet_actif(_brut_stylise(ligne), **({"titre": section} if m else {}))
+                i += 1
+                continue
             m = _TITRE.match(ligne)
             if m:
                 niveau = len(m.group(1))
@@ -266,14 +402,15 @@ class Lecture(ScrollView, can_focus=True):
                 if cache_niveau is not None:
                     continue
                 section = index
-                plie = index in self.plies
+                plie = index in plies
                 role = _couleur_titre(niveau)
                 # ▼ jusqu'au titre 3, › au-delà ; le titre 1 en capitales (Aether)
                 marque = "▶ " if plie else ("▼ " if niveau <= 3 else "› ")
                 titre = m.group(2).upper() if niveau == 1 else m.group(2)
                 texte = Text.assemble((marque, _t(role)), en_ligne(titre, f"bold {role}"), (" …" if plie else "", _t("$muted")))
                 for n, morceau in enumerate(texte.wrap(console, largeur)):
-                    lignes.append(Ligne(morceau if n == 0 else Text.assemble("  ", morceau), titre=index if n == 0 else -1, section=index))
+                    lignes.append(Ligne(morceau if n == 0 else Text.assemble("  ", morceau), titre=index if n == 0 else -1,
+                                        section=index, source=i - 1))
                 if plie:
                     cache_niveau = niveau
                 continue
@@ -289,45 +426,59 @@ class Lecture(ScrollView, can_focus=True):
                 # arrondi ╭─╮ en border, le code coloré par rôle ; une ligne trop longue finit par …
                 langage = _CLOTURE.match(ligne).group(0).strip()
                 langage = ligne.strip()[len(langage):].strip() or ""
+                debut = i
                 i += 1
                 code = []
                 while i < len(brut) and not _CLOTURE.match(brut[i]):
                     code.append(brut[i].replace("\t", "    "))
                     i += 1
+                cloture = i
                 i += 1
                 # cadre PLEIN (20/12, Divin) : l'aplat element, un cran plus clair que le fond, sous tout le bloc, bords
                 # compris ; le code garde ses couleurs de rôles, posées sur cet aplat
                 bord = _t("$border on $element")
                 fond = _t("on $element")
                 nombre = len(code)
-                ajoute(Text(f"▾ {langage or 'code'} · {nombre} ligne{'s' if nombre > 1 else ''}", style=_t("italic $muted")))
+                if edite and self.ligne_ed == debut:
+                    emet_actif(_brut_stylise(brut[debut]))       # ```langage, à la place de l'en-tête
+                else:
+                    ajoute(Text(f"▾ {langage or 'code'} · {nombre} ligne{'s' if nombre > 1 else ''}", style=_t("italic $muted")))
                 interieur = largeur - 4
                 ajoute(Text("╭" + "─" * (largeur - 2) + "╮", style=bord))
-                for texte_code in _colore(code, langage):
+                for k, texte_code in enumerate(_colore(code, langage)):
                     if len(texte_code.plain) > interieur:
                         texte_code.truncate(interieur - 1)
                         texte_code.append("…", style=_t("$muted"))
                     texte_code.truncate(interieur, pad=True)
                     texte_code.stylize(fond)
                     ajoute(Text.assemble(("│ ", bord), texte_code, (" │", bord)))
-                ajoute(Text("╰" + "─" * (largeur - 2) + "╯", style=bord))
+                    if edite and self.ligne_ed == debut + 1 + k:
+                        # le code se lit déjà brut : le curseur se pose dans le cadre, sans rien changer à l'affichage
+                        x = len(brut[debut + 1 + k][:self.col_ed].replace("\t", "    "))
+                        repere(2 + min(x, interieur - 1))
+                if edite and self.ligne_ed == cloture and cloture < len(brut):
+                    emet_actif(_brut_stylise(brut[cloture]))     # ``` de fin, à la place du bas du cadre
+                else:
+                    ajoute(Text("╰" + "─" * (largeur - 2) + "╯", style=bord))
                 continue
             if _TRAIT.match(ligne):
                 ajoute(Text("─" * largeur, style=_t("$muted")))
                 i += 1
                 continue
             if ligne.lstrip().startswith("|"):
+                debut = i
                 table = []
                 while i < len(brut) and brut[i].lstrip().startswith("|"):
                     table.append(brut[i].strip().strip("|"))
                     i += 1
-                self._table(table, largeur, ajoute)
+                rang_actif = self.ligne_ed - debut if edite and debut <= self.ligne_ed < i else None
+                self._table(table, largeur, ajoute, brut[debut:i], rang_actif, repere)
                 continue
             if ligne.lstrip().startswith(">"):
                 # citation façon Tsuzuri : ▎ sur CHAQUE ligne, coupures comprises, texte muted italique. Un callout
                 # (> [!note] Titre) : ▎ et « icône Type » en gras dans la couleur de son type, puis le titre, puis le texte
                 bloc = []
-                while i < len(brut) and brut[i].lstrip().startswith(">"):
+                while i < len(brut) and brut[i].lstrip().startswith(">") and not (edite and i == self.ligne_ed and bloc):
                     bloc.append(re.sub(r"^\s*>\s?", "", brut[i]))
                     i += 1
                 appel = _CALLOUT.match(bloc[0])
@@ -368,12 +519,20 @@ class Lecture(ScrollView, can_focus=True):
                 continue
             enveloppe(en_ligne(ligne.strip()), largeur)
             i += 1
-        while lignes and not lignes[-1].texte.plain.strip():
+        while lignes and not lignes[-1].texte.plain.strip() and not (actif[0] and actif[0][0] >= len(lignes) - 1):
             lignes.pop()
         self.lignes, self.titres = lignes, titres
         self._retrait = retrait
         self._largeur_col = largeur
         self.curseur = min(self.curseur, max(0, len(lignes) - 1))
+        if edite:
+            if actif[0] is None and lignes:
+                # filet : ligne non dessinée (tableau sans rangée…) → la première qui vient d'elle ou d'après
+                rang = next((n for n, l in enumerate(lignes) if l.source >= self.ligne_ed), len(lignes) - 1)
+                actif[0] = (rang, 0)
+            self._pos = actif[0]
+            if self._pos:
+                self.curseur = self._pos[0]
         if self._premier:
             # à l'ouverture, le curseur sur le premier titre (Aether), pas sur le nom du fichier
             self._premier = False
@@ -382,21 +541,26 @@ class Lecture(ScrollView, can_focus=True):
         self.refresh()
         self.screen.etat()
 
-    def _table(self, table: list[str], largeur: int, ajoute) -> None:
+    def _table(self, table: list[str], largeur: int, ajoute, bruts=None, actif=None, repere=None) -> None:
         """Tableau d'Aether : │ sur les deux bords, une espace de chaque côté des cellules, │──┼──│ sous l'en-tête,
         en-têtes en gras couleur accent, bordures en muted."""
         rangs = [[c.strip() for c in rang.split("|")] for rang in table]
         separateur = [n for n, r in enumerate(rangs) if r and all(re.fullmatch(r":?-{2,}:?", c) for c in r if c)]
-        rangs_texte = [r for n, r in enumerate(rangs) if n not in separateur]
+        index_texte = [n for n in range(len(rangs)) if n not in separateur]
+        rangs_texte = [rangs[n] for n in index_texte]
         if not rangs_texte:
             return
+        # rangée éditée : ses cellules en brut (marques visibles), le tableau garde sa forme autour (20/12, Divin)
+        actif_texte = index_texte.index(actif) if actif in index_texte else None
+        separateur_actif = actif is not None and actif in separateur
         entete = bool(separateur) and separateur[0] == 1
         colonnes = max(len(r) for r in rangs_texte)
         aether = self._reglage("reader_tables_aether")
         cellules = []
         for n, r in enumerate(rangs_texte):
             style = ("bold $accent" if aether else "bold $primary") if entete and n == 0 else "$text"
-            cellules.append([en_ligne(r[c], style) if c < len(r) else Text("") for c in range(colonnes)])
+            rendu = en_ligne_brut if n == actif_texte else en_ligne
+            cellules.append([rendu(r[c], style) if c < len(r) else Text("") for c in range(colonnes)])
         largeurs = [max(len(rang[c].plain) for rang in cellules) for c in range(colonnes)]
         # trop large : on rogne les colonnes les plus larges jusqu'à ce que ça tienne
         while sum(largeurs) + 3 * colonnes + 1 > largeur and max(largeurs) > 6:
@@ -410,6 +574,23 @@ class Lecture(ScrollView, can_focus=True):
             for c in range(reste - sum(ajouts)):
                 ajouts[c % colonnes] += 1
             largeurs = [w + a for w, a in zip(largeurs, ajouts)]
+        def x_curseur() -> int:
+            """Colonne à l'écran du curseur posé dans la rangée brute « | a | b | » : la cellule où il tombe, puis
+            son décalage dans le texte de la cellule."""
+            ligne, col = bruts[actif], self.col_ed
+            tuyaux = [k for k, car in enumerate(ligne) if car == "|"]
+            c = min(sum(1 for t in tuyaux[1:] if t < col), colonnes - 1)
+            debut = tuyaux[c] + 1 if c < len(tuyaux) else len(ligne)
+            reste = ligne[debut:]
+            debut += len(reste) - len(reste.lstrip())
+            cellule = rangs[actif][c] if c < len(rangs[actif]) else ""
+            decalage = max(0, min(col - debut, len(cellule), largeurs[c]))
+            return 1 + sum(w + 3 for w in largeurs[:c]) + 1 + decalage
+
+        def separateur_brut() -> None:
+            ajoute(Text(bruts[actif].replace("\t", " "), style=_t("$muted")))
+            repere(min(self.col_ed, len(bruts[actif])))
+
         if not aether:
             # Tsuzuri : quadrillé, un trait entre chaque rangée, bordures en border
             bord = _t("$border")
@@ -425,7 +606,11 @@ class Lecture(ScrollView, can_focus=True):
                     ligne.append(" ")
                     ligne.append("│", style=bord)
                 ajoute(ligne)
-                if n < len(cellules) - 1:
+                if n == actif_texte:
+                    repere(x_curseur())
+                if n == 0 and separateur_actif:
+                    separateur_brut()
+                elif n < len(cellules) - 1:
                     ajoute(trait("├", "┼", "┤"))
             ajoute(trait("└", "┴", "┘"))
             return
@@ -440,8 +625,13 @@ class Lecture(ScrollView, can_focus=True):
                 ligne.append(" ")
                 ligne.append("│", style=bord)
             ajoute(ligne)
+            if n == actif_texte:
+                repere(x_curseur())
             if n == 0 and entete:
-                ajoute(Text("│" + "┼".join("─" * (w + 2) for w in largeurs) + "│", style=bord))
+                if separateur_actif:
+                    separateur_brut()
+                else:
+                    ajoute(Text("│" + "┼".join("─" * (w + 2) for w in largeurs) + "│", style=bord))
 
     # ── dessin ─────────────────────────────────────────────────────────────────────────────────
     def _carte(self, hauteur: int) -> dict[int, Text]:
@@ -487,6 +677,10 @@ class Lecture(ScrollView, can_focus=True):
                 # l'aplat s'arrête à la marge droite, comme le texte (20/12, Divin), pas au bord de la fenêtre
                 contenu.truncate(largeur - MARGE - RETRAIT, pad=True)
                 contenu.stylize(_t("on $border"))
+                if self.mode != "lecture" and self._pos and self._pos[0] == index:
+                    # le curseur d'édition : bloc en ÉDITION, vert en INSERTION (le curseur du terminal reste caché)
+                    x = 2 + self._pos[1]
+                    contenu.stylize(_t("$bg on $success" if self.mode == "insertion" else "$bg on $text"), x, x + 1)
             else:
                 contenu = Text.assemble("  ", contenu)
             if not a_gauche:
@@ -541,6 +735,244 @@ class Lecture(ScrollView, can_focus=True):
         self._construit()
         self._place(next((n for n, l in enumerate(self.lignes) if l.titre == titre), self.curseur))
 
+    # ── édition ────────────────────────────────────────────────────────────────────────────────
+    # Touches de Divin (sa config NeoVim) : J gauche, K haut, L bas, M droite. ÉDITION = le NORMAL de vim (déplacer,
+    # supprimer, coller), INSERTION = écrire ; Échap remonte d'un cran : insertion → édition → lecture.
+
+    def texte(self) -> str:
+        """Le fichier tel qu'il sera écrit : frontmatter intact, puis le corps."""
+        return self.entete + "\n".join(self.brut) + ("\n" if self.fin_ligne else "")
+
+    def entre_edition(self) -> None:
+        if not self.brut:
+            self.brut = [""]
+        source = self.lignes[self.curseur].source if self.lignes else 0
+        self.ligne_ed = min(max(source, 0), len(self.brut) - 1)
+        ligne = self.brut[self.ligne_ed]
+        self.col_ed = len(ligne) - len(ligne.lstrip())
+        self.mode = "edition"
+        self._reconstruit()
+
+    def sors_edition(self) -> None:
+        self.mode = "lecture"
+        self._pos = None
+        self._construit()
+        rang = max((n for n, l in enumerate(self.lignes) if 0 <= l.source <= self.ligne_ed), default=0)
+        self._place(rang)
+
+    def _reconstruit(self) -> None:
+        self._construit()
+        self._place(self.curseur)
+
+    def _instantane(self) -> None:
+        """Point d'annulation (u) : avant chaque commande qui modifie, et une fois par passage en insertion."""
+        self._annule.append((list(self.brut), self.ligne_ed, self.col_ed))
+        del self._annule[:-200]
+        self._refait.clear()
+
+    def _touche_change(self) -> None:
+        self.modifie = True
+
+    def _borne(self) -> None:
+        self.ligne_ed = min(max(self.ligne_ed, 0), len(self.brut) - 1)
+        fin = len(self.brut[self.ligne_ed])
+        self.col_ed = min(max(self.col_ed, 0), fin if self.mode == "insertion" else max(fin - 1, 0))
+
+    def _mot(self, sens: int) -> None:
+        """w / b : début du mot suivant / précédent, en passant à la ligne voisine au bout."""
+        ligne, col = self.brut[self.ligne_ed], self.col_ed
+        if sens > 0:
+            m = re.compile(r"(?<!\S)\S|(?<=\W)\w|(?<=\w)[^\w\s]").search(ligne, col + 1)
+            if m:
+                self.col_ed = m.start()
+            elif self.ligne_ed < len(self.brut) - 1:
+                self.ligne_ed += 1
+                suivante = self.brut[self.ligne_ed]
+                self.col_ed = len(suivante) - len(suivante.lstrip())
+        else:
+            debuts = [m.start() for m in re.finditer(r"\w+|[^\w\s]+", ligne) if m.start() < col]
+            if debuts:
+                self.col_ed = debuts[-1]
+            elif self.ligne_ed > 0:
+                self.ligne_ed -= 1
+                self.col_ed = len(self.brut[self.ligne_ed])
+
+    def _annuler(self, depuis: list, vers: list) -> None:
+        if not depuis:
+            self.app.notify("Rien à " + ("annuler." if depuis is self._annule else "refaire."), timeout=2)
+            return
+        vers.append((list(self.brut), self.ligne_ed, self.col_ed))
+        self.brut, self.ligne_ed, self.col_ed = depuis.pop()
+        self.modifie = True
+
+    def _touche_edition(self, touche: str, car: str | None) -> bool:
+        attente, self._attente = self._attente, ""
+        b = self.brut
+        if attente == "d":
+            if car == "d":
+                self._instantane()
+                self._registre = [b.pop(self.ligne_ed)]
+                if not b:
+                    b.append("")
+                self._touche_change()
+            return True
+        if touche == "escape":
+            self.sors_edition()
+            return True
+        if touche == "space":
+            self.app.call_later(self.app.action_which_key)
+            return True
+        if touche in ("j", "left"):
+            self.col_ed -= 1
+        elif touche in ("m", "right"):
+            self.col_ed += 1
+        elif touche in ("k", "up"):
+            self.ligne_ed -= 1
+        elif touche in ("l", "down"):
+            self.ligne_ed += 1
+        elif car == "0" or touche == "home":
+            self.col_ed = 0
+        elif car == "^":
+            self.col_ed = len(b[self.ligne_ed]) - len(b[self.ligne_ed].lstrip())
+        elif car == "$" or touche == "end":
+            self.col_ed = len(b[self.ligne_ed])
+        elif car == "g":
+            self.ligne_ed, self.col_ed = 0, 0
+        elif car == "G":
+            self.ligne_ed = len(b) - 1
+        elif car == "w":
+            self._mot(1)
+        elif car == "b":
+            self._mot(-1)
+        elif car in ("i", "a", "I", "A"):
+            self._instantane()
+            self.mode = "insertion"
+            ligne = b[self.ligne_ed]
+            if car == "a":
+                self.col_ed = min(self.col_ed + 1, len(ligne))
+            elif car == "I":
+                self.col_ed = len(ligne) - len(ligne.lstrip())
+            elif car == "A":
+                self.col_ed = len(ligne)
+        elif car in ("o", "O"):
+            self._instantane()
+            suite = _suite_liste(b[self.ligne_ed]) if car == "o" else ""
+            if car == "o":
+                self.ligne_ed += 1
+            b.insert(self.ligne_ed, suite)
+            self.col_ed = len(suite)
+            self.mode = "insertion"
+            self._touche_change()
+        elif car == "x":
+            ligne = b[self.ligne_ed]
+            if ligne:
+                self._instantane()
+                b[self.ligne_ed] = ligne[:self.col_ed] + ligne[self.col_ed + 1:]
+                self._touche_change()
+        elif car == "D":
+            self._instantane()
+            b[self.ligne_ed] = b[self.ligne_ed][:self.col_ed]
+            self._touche_change()
+        elif car == "d":
+            self._attente = "d"
+            return True
+        elif car in ("p", "P") and self._registre:
+            self._instantane()
+            if car == "p":
+                self.ligne_ed += 1
+            b[self.ligne_ed:self.ligne_ed] = list(self._registre)
+            self.col_ed = 0
+            self._touche_change()
+        elif car == "u":
+            self._annuler(self._annule, self._refait)
+        elif touche == "ctrl+r":
+            self._annuler(self._refait, self._annule)
+        else:
+            return car is not None      # une lettre sans commande ne s'écrit pas : on est en ÉDITION
+        return True
+
+    def _touche_insertion(self, touche: str, car: str | None) -> bool:
+        from .ui import JK_DELAY
+
+        b = self.brut
+        ligne = b[self.ligne_ed]
+        if touche == "escape" or (car == "k" and self._dernier_j and time.monotonic() - self._dernier_j < JK_DELAY):
+            if car == "k":
+                # jk comme dans la saisie de logbook : le j qui vient d'être écrit s'efface
+                b[self.ligne_ed] = ligne[:self.col_ed - 1] + ligne[self.col_ed:]
+                self.col_ed -= 1
+            self._dernier_j = 0.0
+            self.mode = "edition"
+            self.col_ed -= 1
+            return True
+        self._dernier_j = time.monotonic() if car == "j" else 0.0
+        if touche == "enter":
+            avant, apres = ligne[:self.col_ed], ligne[self.col_ed:]
+            puce = _PUCE.match(avant)
+            if puce and not puce.group(5).strip() and not apres.strip():
+                # Entrée sur une puce vide : la liste s'arrête (Notion), la marque disparaît
+                b[self.ligne_ed] = ""
+                self.col_ed = 0
+            else:
+                suite = _suite_liste(avant)
+                b[self.ligne_ed] = avant
+                b.insert(self.ligne_ed + 1, suite + apres)
+                self.ligne_ed += 1
+                self.col_ed = len(suite)
+        elif touche == "backspace":
+            if self.col_ed > 0:
+                b[self.ligne_ed] = ligne[:self.col_ed - 1] + ligne[self.col_ed:]
+                self.col_ed -= 1
+            elif self.ligne_ed > 0:
+                self.col_ed = len(b[self.ligne_ed - 1])
+                b[self.ligne_ed - 1] += b.pop(self.ligne_ed)
+                self.ligne_ed -= 1
+        elif touche == "delete":
+            if self.col_ed < len(ligne):
+                b[self.ligne_ed] = ligne[:self.col_ed] + ligne[self.col_ed + 1:]
+            elif self.ligne_ed < len(b) - 1:
+                b[self.ligne_ed] += b.pop(self.ligne_ed + 1)
+        elif touche == "tab":
+            b[self.ligne_ed] = ligne[:self.col_ed] + "    " + ligne[self.col_ed:]
+            self.col_ed += 4
+        elif touche in ("left", "right", "up", "down", "home", "end"):
+            self.col_ed += {"left": -1, "right": 1}.get(touche, 0)
+            self.ligne_ed += {"up": -1, "down": 1}.get(touche, 0)
+            if touche == "home":
+                self.col_ed = 0
+            elif touche == "end":
+                self.col_ed = len(ligne)
+            return True
+        elif car is not None:
+            b[self.ligne_ed] = ligne[:self.col_ed] + car + ligne[self.col_ed:]
+            self.col_ed += len(car)
+        else:
+            return False
+        self._touche_change()
+        return True
+
+    async def _on_key(self, event) -> None:
+        if self.mode == "lecture":
+            await super()._on_key(event)
+            return
+        touche = event.key
+        car = event.character if event.is_printable and event.character else None
+        if touche == "ctrl+s":
+            event.stop()
+            event.prevent_default()
+            self.screen.action_enregistre()
+            return
+        traite = (self._touche_insertion if self.mode == "insertion" else self._touche_edition)(touche, car)
+        if not traite:
+            # Ctrl+…, Alt+… sans commande ici : comportement habituel (Ctrl+Q, etc.)
+            await super()._on_key(event)
+            return
+        event.stop()
+        event.prevent_default()
+        if self.mode != "lecture":
+            self._borne()
+            self._reconstruit()
+
     def pourcentage(self) -> int:
         if len(self.lignes) <= 1:
             return 100
@@ -552,6 +984,7 @@ class LecteurScreen(Screen):
 
     BINDINGS = [
         Binding("i", "editer", "Éditer le cours"),
+        Binding("ctrl+s", "enregistre", "Enregistrer", show=False),
         Binding("q,escape", "quitter", "Quitter → questionnaire"),
         Binding("Q,shift+q", "quitter_sans_quiz", "Quitter sans questionnaire", show=False),
     ]
@@ -591,11 +1024,19 @@ class LecteurScreen(Screen):
         except Exception:
             return
         # barre d'état d'Aether : tout en muted sur le fond, sauf le badge du mode (gras, fond sur aplat muted)
-        gauche = Text.assemble(
-            (" logbook  ", _t("$muted on $bg")), (" LECTURE ", _t("bold $bg on $muted")),
-        )
+        badge, role = {
+            "edition": (" ÉDITION ", "$primary"), "insertion": (" INSERTION ", "$success"),
+        }.get(lecture.mode, (" LECTURE ", "$muted"))
+        gauche = Text.assemble((" logbook  ", _t("$muted on $bg")), (badge, _t(f"bold $bg on {role}")))
+        aide = {
+            "lecture": "Entrée plier  i éditer  q questionnaire",
+            "edition": "i insérer  dd  u annuler  Échap lecture  Ctrl+S",
+            "insertion": "Échap édition  Ctrl+S enregistrer",
+        }[lecture.mode]
+        mots = len(re.findall(r"\w+", "\n".join(lecture.brut)))
         droite = Text.assemble(
-            (f"{self.mots} mots  {lecture.pourcentage()}%  Entrée plier  i éditer  q questionnaire ", _t("$muted on $bg")),
+            ("● modifié  " if lecture.modifie else "", _t("$warning on $bg")),
+            (f"{mots} mots  {lecture.pourcentage()}%  {aide} ", _t("$muted on $bg")),
         )
         place = max(1, barre.size.width - len(gauche.plain) - len(droite.plain))
         barre.update(Text.assemble(gauche, (" " * place, _t("on $bg")), droite))
@@ -623,36 +1064,43 @@ class LecteurScreen(Screen):
         self.query_one(Lecture).action_tableaux_style()
 
     def action_editer(self) -> None:
-        """i : le fichier brut dans l'éditeur, sur la ligne du curseur ; au retour, on relit et on s'y repose."""
-        from .editeur import EditeurScreen
+        """i : ÉDITION sur place, la mise en page du lecteur gardée (20/12, Divin)."""
+        self.query_one(Lecture).entre_edition()
 
+    def action_enregistre(self) -> None:
         lecture = self.query_one(Lecture)
-        source = lecture.lignes[lecture.curseur].source if lecture.lignes else 0
-        self.app.push_screen(EditeurScreen(self.chemin, max(source, 0) + lecture.decalage), self._apres_edition)
-
-    def _apres_edition(self, ligne: int | None) -> None:
+        texte = lecture.texte()
         try:
-            self.source = self.chemin.read_text(encoding="utf-8")
-        except OSError:
+            # remplacement atomique dans le même dossier : jamais de cours à moitié écrit, un seul changement pour
+            # Syncthing
+            descripteur, temporaire = tempfile.mkstemp(dir=self.chemin.parent, prefix=".", suffix=".logbook-tmp")
+            with os.fdopen(descripteur, "w", encoding="utf-8") as sortie:
+                sortie.write(texte)
+            os.replace(temporaire, self.chemin)
+        except OSError as erreur:
+            self.app.notify(f"Enregistrement impossible : {erreur}", severity="error", timeout=5)
             return
-        self.mots = len(re.findall(r"\w+", "\n".join(_sans_entete(self.source))))
-        lecture = self.query_one(Lecture)
-        lecture.brut = _sans_entete(self.source)
-        lecture.decalage = len(self.source.splitlines()) - len(lecture.brut)
-        lecture._construit()
-        if ligne is not None:
-            cible = ligne - lecture.decalage
-            # la première ligne affichée qui vient de la ligne éditée ou d'après (un bloc renvoie à son début)
-            rang = next((n for n, l in enumerate(lecture.lignes) if l.source >= cible), len(lecture.lignes) - 1)
-            if rang > 0 and lecture.lignes[rang].source > cible:
-                rang -= 1
-            lecture._place(rang)
-        lecture.focus()
+        self.source = texte
+        lecture.modifie = False
+        self._abandon = False
+        self.etat()
+        self.app.notify("Enregistré.", timeout=2)
+
+    def _garde_modifs(self) -> bool:
+        """Quitter avec des modifications non enregistrées : on prévient une fois, la seconde fois on abandonne."""
+        if self.query_one(Lecture).modifie and not getattr(self, "_abandon", False):
+            self._abandon = True
+            self.app.notify("Modifications non enregistrées : Ctrl+S pour les garder, q encore pour les jeter.",
+                            severity="warning", timeout=4)
+            return True
+        return False
 
     def action_quitter(self) -> None:
         from . import cours
         from .quiz import QuizScreen
 
+        if self._garde_modifs():
+            return
         if cours.questions(self.chemin):
             self.app.switch_screen(QuizScreen(self.store, self.chemin, self.module, self.chapitre))
         else:
@@ -660,4 +1108,6 @@ class LecteurScreen(Screen):
             self.app.notify("Pas de « Question de vérification » dans ce cours : pas de questionnaire.", timeout=3)
 
     def action_quitter_sans_quiz(self) -> None:
+        if self._garde_modifs():
+            return
         self.app.pop_screen()
