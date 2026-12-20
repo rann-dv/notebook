@@ -117,6 +117,9 @@ class Lecture(ScrollView, can_focus=True):
         # posé en ligne : le CSS d'un widget perd contre celui de l'app. Sans ça, la barre verticale mangeait deux
         # colonnes et une barre horizontale parasite apparaissait au-dessus de la barre d'état
         self.styles.overflow_x = "hidden"
+        # pas de barre à droite (20/12, Divin : « retire la barre de progression à droite ») : le pourcentage de la
+        # barre d'état et la mini-carte des titres disent déjà où on en est
+        self.styles.scrollbar_size_vertical = 0
 
     # ── construction ───────────────────────────────────────────────────────────────────────────
     def on_resize(self) -> None:
