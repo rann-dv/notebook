@@ -173,9 +173,9 @@ class Explorateur(ModalScreen[Path | None]):
 
     # ── dessin ────────────────────────────────────────────────────────────────────────────────
     def _taille(self) -> tuple[int, int]:
-        # la taille du panneau Recherche (onglet Contenu), déjà validée : 110 × 25 sur 150 × 45
+        # la largeur du panneau Recherche (110 sur 150) ; moins haut (20 lignes sur 45 : 25 faisait trop, Divin 20/12)
         largeur, hauteur = self.size
-        return max(70, min(largeur - 4, round(largeur * 110 / 150))), max(14, min(hauteur - 2, round(hauteur * 25 / 45)))
+        return max(70, min(largeur - 4, round(largeur * 110 / 150))), max(14, min(hauteur - 2, round(hauteur * 20 / 45)))
 
     def _entree(self, p: Path, largeur: int, choisi: bool, actif: bool, filtre: str = "") -> Text:
         """Une ligne de colonne : icône, nom (la partie filtrée en gras warning), › pour un dossier. Choisie dans la
@@ -216,7 +216,8 @@ class Explorateur(ModalScreen[Path | None]):
             return t
 
         lignes = [ligne(), ligne(("  ", fond), ("Explorateur", _t("bold $primary on $bg")),
-                                 (" " * max(1, largeur - 13 - 5), fond), ("esc", muted)), ligne(), ligne()]
+                                 (" " * max(1, largeur - 13 - 5), fond), ("esc", muted)), ligne()]
+        # une seule ligne vide sous le titre (deux laissaient un trou, Divin 20/12)
         # le fil d'Ariane, à la place des onglets de la recherche
         parties = [self.racine.name] + list(self.dossier.relative_to(self.racine).parts)
         ariane = Text("   ")
@@ -234,8 +235,9 @@ class Explorateur(ModalScreen[Path | None]):
 
         zone = hauteur - len(lignes) - 2
         interieur = largeur - 4
-        g = interieur * 24 // 100                  # le parent, étroit : il situe
-        c = interieur * 38 // 100                  # le dossier ouvert
+        # 32 / 34 / reste : à 24 % le parent coupait tous les noms de modules (« 02 Linux et ligne … »)
+        g = interieur * 32 // 100                  # le parent
+        c = interieur * 34 // 100                  # le dossier ouvert
         a = interieur - g - c - 2                  # l'aperçu
         liste = self._liste()
         n = self.choix.get(self.dossier, 0)
