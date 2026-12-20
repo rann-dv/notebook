@@ -1,7 +1,7 @@
 """Le panneau « Recherche » d'Aether (Ctrl+K), relevé sur Aether en marche le 20/12 (Divin : « les panneaux de
 recherche doivent être les mêmes que Aether »).
 
-Géométrie relevée sur un terminal 150 × 45 : panneau de 110 × 25 (73 % de la largeur, 55 % de la hauteur), centré,
+Géométrie relevée sur un terminal 150 × 45 (onglet Contenu ; Fichiers : voir _dessine) : panneau de 110 × 25 (73 % de la largeur, 55 % de la hauteur), centré,
 sans cadre, sur le fond de la page ; la page voilée autour. De haut en bas : « Recherche » à gauche et « esc » à droite,
 trois lignes vides, les onglets « ← Files | Content → » (l'onglet actif en gras primary, le reste muted), une ligne
 vide, la saisie suivie d'un █ primary, un trait muted, puis les résultats à gauche (« L15 → texte », numéro muted,
@@ -88,9 +88,9 @@ class RechercheScreen(ModalScreen[tuple[Path, int] | None]):
         resultats = []
         if self.onglet == "fichiers":
             for chemin, _ in self.fichiers:
-                nom = self._nom(chemin)
+                nom = chemin.stem
                 m = motif.search(nom) if motif else None
-                if motif is None or m:
+                if motif is not None and m:
                     resultats.append((chemin, 0, m.start() if m else 0, m.end() if m else 0))
         elif motif is not None:
             for chemin, lignes in self.fichiers:
@@ -107,8 +107,19 @@ class RechercheScreen(ModalScreen[tuple[Path, int] | None]):
         self.haut = 0
 
     # ── dessin ────────────────────────────────────────────────────────────────────────────────
+    # Deux formes, relevées sur Aether (Espace f / Espace s, 150 × 45) le 20/12 (Divin : « tu n'as pas recopié
+    # exactement les deux états ») :
+    # - Fichiers : un panneau ÉTROIT (80 colonnes) sans aperçu ; vide, il ne liste rien (« Type to search files... »)
+    #   et ne grandit qu'avec les résultats ;
+    # - Contenu : le grand panneau (110 × 25) liste | aperçu, la colonne d'aperçu présente même vide.
+    # En haut des deux : une ligne vide, « Recherche » en gras primary à 2 colonnes et « esc » à 2 colonnes du bord
+    # droit, deux lignes vides, les onglets à 3 colonnes, une ligne vide, la saisie (vide : son invite muted, sans
+    # curseur), le trait. En bas : le compteur (ou « aucun résultat ») calé à 2 colonnes du bord droit, une ligne vide.
     def _taille(self) -> tuple[int, int]:
         largeur, hauteur = self.size
+        if self.onglet == "fichiers":
+            liste = min(max(len(self.resultats), 1) if self.texte else 1, max(1, round(hauteur * 25 / 45) - 10))
+            return max(50, min(largeur - 4, round(largeur * 80 / 150))), 8 + liste + 2
         return max(60, min(largeur - 4, round(largeur * 110 / 150))), max(14, min(hauteur - 2, round(hauteur * 25 / 45)))
 
     def _dessine(self) -> None:
@@ -120,6 +131,7 @@ class RechercheScreen(ModalScreen[tuple[Path, int] | None]):
         panneau.styles.height = hauteur
         fond = _t("on $bg")
         muted, primary = _t("$muted on $bg"), _t("$primary on $bg")
+        fichiers_ = self.onglet == "fichiers"
 
         def ligne(*morceaux) -> Text:
             t = Text.assemble(*morceaux)
@@ -127,39 +139,59 @@ class RechercheScreen(ModalScreen[tuple[Path, int] | None]):
             t.stylize_before(fond)          # dessous : l'aplat du résultat choisi reste visible
             return t
 
+        def a_droite(texte: str) -> Text:
+            return ligne((" " * (largeur - len(texte) - 2), fond), (texte, muted))
+
         lignes = [
-            ligne(("   Recherche", _t("bold $text on $bg")), (" " * max(1, largeur - 12 - 5), fond), ("esc", muted)),
-            ligne(), ligne(), ligne(),
+            ligne(),
+            ligne(("  ", fond), ("Recherche", _t("bold $primary on $bg")), (" " * max(1, largeur - 11 - 5), fond),
+                  ("esc", muted)),
+            ligne(), ligne(),
         ]
         actif = _t("bold $primary on $bg")
-        fichiers, contenu = (actif, muted) if self.onglet == "fichiers" else (muted, actif)
+        fichiers, contenu = (actif, muted) if fichiers_ else (muted, actif)
         lignes.append(ligne(("   ← ", muted), ("Fichiers", fichiers), (" | ", muted), ("Contenu", contenu), (" →", muted)))
         lignes.append(ligne())
-        lignes.append(ligne(("   ", fond), (self.texte, _t("$text on $bg")), ("█", primary)))
+        if self.texte:
+            lignes.append(ligne(("   ", fond), (self.texte, _t("$text on $bg")), ("█", primary)))
+        else:
+            invite = "Chercher un cours..." if fichiers_ else "Chercher dans le contenu..."
+            lignes.append(ligne(("   " + invite, muted)))
         lignes.append(ligne(("  ", fond), ("─" * (largeur - 4), muted)))
         zone = hauteur - len(lignes) - 2          # le compteur et une ligne vide en bas
-        gauche = largeur // 2 - 1                 # la liste ; l'aperçu après le │
-        # la liste suit le choix
         if self.choix < self.haut:
             self.haut = self.choix
         elif self.choix >= self.haut + zone:
             self.haut = self.choix - zone + 1
-        apercu = self._apercu(largeur - gauche - 4, zone)
-        for k in range(zone):
-            n = self.haut + k
-            if n < len(self.resultats):
-                liste = self._resultat(self.resultats[n], gauche - 2, n == self.choix)
-            elif k == 0:
-                vide = "aucun fichier" if self.onglet == "fichiers" else (
-                    "tape pour chercher dans le contenu des cours…" if not self.texte else "aucun résultat")
-                liste = Text("  " + vide, style=_t("italic $muted on $bg"))
+        if fichiers_:
+            if not self.texte or not self.resultats:
+                vide = "Taper pour chercher un cours..." if not self.texte else "Aucun cours trouvé"
+                lignes.append(ligne(("   " + vide, muted)))
+            for n in range(self.haut, min(len(self.resultats), self.haut + zone)) if self.texte else ():
+                lignes.append(ligne(("  ", fond), self._resultat(self.resultats[n], largeur - 6, n == self.choix)))
+        else:
+            gauche = 56 * largeur // 110             # la liste ; l'aperçu après le │ (colonne 56 sur 110)
+            if self.resultats:
+                apercu = self._apercu(largeur - gauche - 4, zone)
             else:
-                liste = Text("")
-            liste.truncate(gauche, pad=True)
-            liste.stylize_before(fond)          # dessous : l'aplat du résultat choisi reste visible
-            lignes.append(ligne(("  ", fond), liste, ("│", muted), apercu[k] if k < len(apercu) else Text("")))
-        compte = f"{self.choix + 1}/{len(self.resultats)}" if self.resultats else "0/0"
-        lignes.append(ligne((" " * (largeur - len(compte) - 2), fond), (compte, muted)))
+                apercu = [Text(" Aperçu", style=_t("$muted")), Text(""),
+                          Text(" Taper pour chercher dans le contenu..." if not self.texte else " Aucun résultat",
+                               style=_t("$muted"))]
+            for k in range(zone):
+                n = self.haut + k
+                if n < len(self.resultats):
+                    liste = self._resultat(self.resultats[n], gauche - 2, n == self.choix)
+                elif k == 0 and not self.resultats:
+                    liste = Text(" Taper pour chercher dans le contenu..." if not self.texte else " Aucun résultat",
+                                 style=_t("$muted on $bg"))
+                else:
+                    liste = Text("")
+                liste.truncate(gauche - 2, pad=True)
+                liste.stylize_before(fond)
+                lignes.append(ligne(("  ", fond), liste, ("│", muted), apercu[k] if k < len(apercu) else Text("")))
+        while len(lignes) < hauteur - 2:
+            lignes.append(ligne())
+        lignes.append(a_droite(f"{self.choix + 1}/{len(self.resultats)}" if self.resultats else "aucun résultat"))
         lignes.append(ligne())
         panneau.update(Text("\n").join(lignes))
 
@@ -168,11 +200,8 @@ class RechercheScreen(ModalScreen[tuple[Path, int] | None]):
         texte_role = "$primary" if choisi else "$text"
         base = _t(f"{texte_role} on $selection") if choisi else _t(f"{texte_role} on $bg")
         if self.onglet == "fichiers":
-            nom = self._nom(chemin)
-            t = Text(" " + nom[:debut], style=base)
-            t.append(nom[debut:fin], style=_t("bold $warning"))
-            t.append(nom[fin:])
-            t.stylize(_t("$muted"), 1 + len(chemin.stem), len(t.plain))      # le dossier, en retrait
+            # le nom seul, comme Aether ; le choisi en gras primary sur l'aplat
+            t = Text(" " + chemin.stem, style=_t("bold $primary on $selection") if choisi else _t("$text on $bg"))
         else:
             lignes = dict(self.fichiers)[chemin]
             source = lignes[n].strip()
