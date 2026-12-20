@@ -136,6 +136,7 @@ class Ligne:
     texte: Text
     titre: int = -1       # index du titre si la ligne EST un titre
     section: int = -1     # index du titre sous lequel elle se trouve
+    source: int = -1      # ligne du texte (sans frontmatter) d'où elle vient : l'éditeur s'ouvre dessus
 
 
 class Lecture(ScrollView, can_focus=True):
@@ -163,6 +164,8 @@ class Lecture(ScrollView, can_focus=True):
         self.nom = nom
         self._premier = True
         self.brut = _sans_entete(source)
+        # lignes de frontmatter retirées en tête : l'éditeur, lui, montre le fichier entier
+        self.decalage = len(source.splitlines()) - len(self.brut)
         self.plies: set[int] = set()
         self.lignes: list[Ligne] = []
         self.titres: list[tuple[int, str]] = []      # (niveau, texte) de chaque titre, dans l'ordre
@@ -237,7 +240,10 @@ class Lecture(ScrollView, can_focus=True):
         section = -1
         cache_niveau = None          # niveau d'un titre plié : on saute jusqu'au titre de niveau égal ou supérieur
 
+        origine = [0]           # ligne brute en cours : un bloc (code, tableau, citation) renvoie à sa première ligne
+
         def ajoute(texte: Text, **champs) -> None:
+            champs.setdefault("source", origine[0])
             lignes.append(Ligne(texte, section=section, **champs))
 
         def enveloppe(texte: Text, largeur_ligne: int, tete: Text | None = None, suite: Text | None = None) -> None:
@@ -248,6 +254,7 @@ class Lecture(ScrollView, can_focus=True):
         i, brut = 0, self.brut
         while i < len(brut):
             ligne = brut[i]
+            origine[0] = i
             m = _TITRE.match(ligne)
             if m:
                 niveau = len(m.group(1))
@@ -544,6 +551,7 @@ class LecteurScreen(Screen):
     """Le cours en plein écran. q / Échap : on le quitte, et le questionnaire de fin de cours suit s'il y en a un."""
 
     BINDINGS = [
+        Binding("i", "editer", "Éditer le cours"),
         Binding("q,escape", "quitter", "Quitter → questionnaire"),
         Binding("Q,shift+q", "quitter_sans_quiz", "Quitter sans questionnaire", show=False),
     ]
@@ -587,7 +595,7 @@ class LecteurScreen(Screen):
             (" logbook  ", _t("$muted on $bg")), (" LECTURE ", _t("bold $bg on $muted")),
         )
         droite = Text.assemble(
-            (f"{self.mots} mots  {lecture.pourcentage()}%  Entrée plier  q questionnaire ", _t("$muted on $bg")),
+            (f"{self.mots} mots  {lecture.pourcentage()}%  Entrée plier  i éditer  q questionnaire ", _t("$muted on $bg")),
         )
         place = max(1, barre.size.width - len(gauche.plain) - len(droite.plain))
         barre.update(Text.assemble(gauche, (" " * place, _t("on $bg")), droite))
@@ -613,6 +621,33 @@ class LecteurScreen(Screen):
 
     def action_tableaux_style(self) -> None:
         self.query_one(Lecture).action_tableaux_style()
+
+    def action_editer(self) -> None:
+        """i : le fichier brut dans l'éditeur, sur la ligne du curseur ; au retour, on relit et on s'y repose."""
+        from .editeur import EditeurScreen
+
+        lecture = self.query_one(Lecture)
+        source = lecture.lignes[lecture.curseur].source if lecture.lignes else 0
+        self.app.push_screen(EditeurScreen(self.chemin, max(source, 0) + lecture.decalage), self._apres_edition)
+
+    def _apres_edition(self, ligne: int | None) -> None:
+        try:
+            self.source = self.chemin.read_text(encoding="utf-8")
+        except OSError:
+            return
+        self.mots = len(re.findall(r"\w+", "\n".join(_sans_entete(self.source))))
+        lecture = self.query_one(Lecture)
+        lecture.brut = _sans_entete(self.source)
+        lecture.decalage = len(self.source.splitlines()) - len(lecture.brut)
+        lecture._construit()
+        if ligne is not None:
+            cible = ligne - lecture.decalage
+            # la première ligne affichée qui vient de la ligne éditée ou d'après (un bloc renvoie à son début)
+            rang = next((n for n, l in enumerate(lecture.lignes) if l.source >= cible), len(lecture.lignes) - 1)
+            if rang > 0 and lecture.lignes[rang].source > cible:
+                rang -= 1
+            lecture._place(rang)
+        lecture.focus()
 
     def action_quitter(self) -> None:
         from . import cours
