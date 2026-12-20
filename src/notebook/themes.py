@@ -266,6 +266,8 @@ def saved_panels() -> dict[str, bool]:
               "timebox_column": True,
               # Mini-carte des titres du lecteur de cours à gauche (True, comme Aether) ou à droite (False), touche c.
               "reader_map_left": True,
+              # Barre d'onglets du lecteur affichée (True) ou masquée (False), Espace u o.
+              "reader_tabs": True,
               # Tableaux du lecteur sur toute la largeur (True) ou à la largeur de leur contenu (False), touche t.
               "reader_full_tables": True,
               # Tableaux du lecteur dessinés comme Aether (True) ou comme Tsuzuri (False, quadrillés), Espace u s.

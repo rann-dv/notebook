@@ -1266,6 +1266,8 @@ class LecteurScreen(Screen):
 
     def on_mount(self) -> None:
         self.query_one("#lecteur-corps").styles.height = "1fr"
+        # Espace u o : barre d'onglets masquée, le nom du cours remonte à sa place d'avant (retenu)
+        self.query_one(Onglets).display = getattr(self.app, "module_panels", {}).get("reader_tabs", True)
         tampons = self.tampons()
         if not any(t.resolve() == self.chemin.resolve() for t in tampons):
             # un nouveau cours s'ajoute juste après celui qu'on quitte, comme dans NeoVim
@@ -1353,9 +1355,30 @@ class LecteurScreen(Screen):
                 ("c", "carte_cote", "Mini-carte des titres à gauche / à droite"),
                 ("t", "tableaux_largeur", "Tableaux pleine largeur / à la largeur du contenu"),
                 ("s", "tableaux_style", "Tableaux façon Aether / façon Tsuzuri"),
+                ("o", "onglets_visibles", "Barre d'onglets affichée / masquée"),
             ),
         ),
     }
+
+    def action_onglets_visibles(self) -> None:
+        from .themes import save_panels
+
+        onglets = self.query_one(Onglets)
+        onglets.display = not onglets.display
+        panneaux = getattr(self.app, "module_panels", None)
+        if panneaux is not None:
+            panneaux["reader_tabs"] = bool(onglets.display)
+            save_panels(panneaux)
+
+    def recolor(self) -> None:
+        """Appelé par l'app à chaque changement de thème (p) : le texte du cours est construit avec les couleurs du
+        thème d'alors, il faut le reconstruire ; la barre d'onglets et le nom suivent."""
+        lecture = self.query_one(Lecture)
+        lecture._reconstruit()
+        self.query_one("#lecteur-nom", Static).update(Text.assemble(
+            "\n" + " " * MARGE, ("▣ ", _t("$primary")), (self.chemin.stem, _t("bold $text")), "\n"))
+        self.query_one(Onglets).refresh()
+        self.etat()
 
     def action_carte_cote(self) -> None:
         self.query_one(Lecture).action_carte_cote()
