@@ -536,9 +536,16 @@ class Lecture(ScrollView, can_focus=True):
             if self._pos:
                 self.curseur = self._pos[0]
         if self._premier:
-            # à l'ouverture, le curseur sur le premier titre (Aether), pas sur le nom du fichier
+            # à l'ouverture, le curseur sur le premier titre (Aether), pas sur le nom du fichier ; ouvert depuis la
+            # recherche, sur la ligne trouvée
             self._premier = False
-            self.curseur = next((n for n, l in enumerate(lignes) if l.titre >= 0), 0)
+            cible = getattr(self.screen, "ligne_depart", None)
+            if cible is not None:
+                cible -= len(self.screen.source.splitlines()) - len(self.brut)     # frontmatter caché
+                self.curseur = max((n for n, l in enumerate(lignes) if 0 <= l.source <= cible), default=0)
+                self.call_after_refresh(self._place, self.curseur)
+            else:
+                self.curseur = next((n for n, l in enumerate(lignes) if l.titre >= 0), 0)
         self.virtual_size = Size(self._largeur, len(lignes))
         self.refresh()
         self.screen.etat()
@@ -1137,6 +1144,7 @@ class LecteurScreen(Screen):
     BINDINGS = [
         Binding("i", "editer", "Éditer le cours"),
         Binding("ctrl+s", "enregistre", "Enregistrer", show=False),
+        Binding("ctrl+k", "recherche", "Chercher dans tous les cours"),
         Binding("q,escape", "quitter", "Quitter → questionnaire"),
         Binding("Q,shift+q", "quitter_sans_quiz", "Quitter sans questionnaire", show=False),
     ]
@@ -1147,8 +1155,9 @@ class LecteurScreen(Screen):
     #lecteur-nom { height: 3; background: $lb-bg; }
     """
 
-    def __init__(self, store, chemin: Path, module=None, chapitre=None) -> None:
+    def __init__(self, store, chemin: Path, module=None, chapitre=None, ligne: int | None = None) -> None:
         super().__init__()
+        self.ligne_depart = ligne        # ouvert depuis la recherche : le curseur va sur la ligne trouvée
         self.store, self.chemin, self.module, self.chapitre = store, Path(chemin), module, chapitre
         try:
             self.source = self.chemin.read_text(encoding="utf-8")
@@ -1268,6 +1277,35 @@ class LecteurScreen(Screen):
             suite()
 
         self.app.push_screen(ConfirmeModifs(), choisi)
+
+    def action_recherche(self) -> None:
+        """Ctrl+K : le panneau Recherche d'Aether sur tous les cours ; le résultat choisi s'ouvre à sa ligne."""
+        from .recherche import RechercheScreen
+
+        racine = getattr(self.store, "notes_root", None) or self.chemin.parent
+        self.app.push_screen(RechercheScreen(racine), self._ouvre_resultat)
+
+    def _ouvre_resultat(self, resultat) -> None:
+        if not resultat:
+            return
+        chemin, ligne = resultat
+        lecture = self.query_one(Lecture)
+        if Path(chemin).resolve() == self.chemin.resolve():
+            cible = ligne - (len(self.source.splitlines()) - len(lecture.brut))
+            if lecture.mode != "lecture":
+                lecture.ligne_ed, lecture.col_ed = max(cible, 0), 0
+                lecture._reconstruit()
+            else:
+                lecture._place(max((n for n, l in enumerate(lecture.lignes) if 0 <= l.source <= cible), default=0))
+            return
+
+        def ouvre() -> None:
+            from . import cours
+
+            module, chapitre = cours.rattache(self.store, Path(chemin))
+            self.app.switch_screen(LecteurScreen(self.store, Path(chemin), module, chapitre, ligne))
+
+        self.apres_confirmation(ouvre)
 
     def action_quitter(self) -> None:
         self.apres_confirmation(self._quitte)
