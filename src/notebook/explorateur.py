@@ -173,9 +173,10 @@ class Explorateur(ModalScreen[Path | None]):
 
     # ── dessin ────────────────────────────────────────────────────────────────────────────────
     def _taille(self) -> tuple[int, int]:
-        # la largeur du panneau Recherche (110 sur 150) ; moins haut (20 lignes sur 45 : 25 faisait trop, Divin 20/12)
+        # la taille du panneau Recherche (onglet Contenu), 110 × 25 sur 150 × 45 ; le trop d'espace venait du haut (deux
+        # lignes vides sous le titre), pas de la hauteur (Divin 20/12)
         largeur, hauteur = self.size
-        return max(70, min(largeur - 4, round(largeur * 110 / 150))), max(14, min(hauteur - 2, round(hauteur * 20 / 45)))
+        return max(70, min(largeur - 4, round(largeur * 110 / 150))), max(14, min(hauteur - 2, round(hauteur * 25 / 45)))
 
     def _entree(self, p: Path, largeur: int, choisi: bool, actif: bool, filtre: str = "") -> Text:
         """Une ligne de colonne : icône, nom (la partie filtrée en gras warning), › pour un dossier. Choisie dans la
