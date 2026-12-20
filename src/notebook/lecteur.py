@@ -188,10 +188,10 @@ class Lecture(ScrollView, can_focus=True):
         return self.app.module_panels.get("reader_map_left", True) if hasattr(self.app, "module_panels") else True
 
     def _colonne(self) -> tuple[int, int]:
-        """(retrait, largeur) : toute la largeur, du retrait de 9 à deux colonnes du bord, comme Aether. Mini-carte à
-        droite : le texte garde sa place, la carte prend les MARGE dernières colonnes."""
-        droite = 2 if self._carte_a_gauche() else MARGE + 1
-        return RETRAIT, max(20, self._utile() - RETRAIT - droite)
+        """(retrait, largeur) de la colonne de texte : 9 colonnes de marge de chaque côté."""
+        # même marge à droite qu'à gauche (20/12, Divin) : le texte s'arrête à RETRAIT colonnes du bord ; une
+        # mini-carte à droite se loge dans cette marge
+        return RETRAIT, max(20, self._utile() - 2 * RETRAIT)
 
     def action_carte_cote(self) -> None:
         """c : la mini-carte des titres passe de gauche à droite et inversement (20/12, Divin), retenu d'un
@@ -426,7 +426,7 @@ class Lecture(ScrollView, can_focus=True):
             else:
                 contenu = Text.assemble("  ", contenu)
             if not a_gauche:
-                contenu.truncate(largeur - 2 * MARGE, pad=True)    # le contenu s'arrête où commence la carte
+                contenu.truncate(largeur - MARGE - RETRAIT, pad=True)    # le contenu s'arrête à la marge droite
             ligne.append_text(contenu)
         if not a_gauche:
             ligne.truncate(largeur - MARGE, pad=True)
