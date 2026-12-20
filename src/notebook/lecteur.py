@@ -395,14 +395,13 @@ class Lecture(ScrollView, can_focus=True):
         haut = max(0, (hauteur - len(titres)) // 2)
         actuel = self.lignes[self.curseur].section if self.lignes else -1
         carte = {}
-        for rang, (index, (niveau, _)) in enumerate(titres):
-            # la longueur du trait dit l'importance du titre (20/12, Divin : « uniformes, on ne sait pas reconnaître ») :
-            # 3 pour un titre 1, 2 pour un titre 2, 1 au-delà ; la section du curseur en trait épais, un cran plus long
-            longueur = max(1, 4 - niveau)
+        for rang, (index, _) in enumerate(titres):
+            # traits uniformes, comme Aether : ━━━ pour la section du curseur, ── pour toutes les autres (essai de
+            # longueurs selon le niveau refusé par Divin le 20/12)
             if index == actuel:
-                carte[haut + rang] = Text(" " * (4 - longueur) + "━" * (longueur + 1), style=_t("$primary"))
+                carte[haut + rang] = Text(" ━━━", style=_t("$primary"))
             else:
-                carte[haut + rang] = Text(" " * (5 - longueur) + "─" * longueur, style=_t("$muted"))
+                carte[haut + rang] = Text(" ──", style=_t("$muted"))
         return carte
 
     def render_line(self, y: int) -> Strip:
