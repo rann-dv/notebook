@@ -176,7 +176,8 @@ class Explorateur(ModalScreen[Path | None]):
         # la taille du panneau Recherche (onglet Contenu), 110 × 25 sur 150 × 45 ; le trop d'espace venait du haut (deux
         # lignes vides sous le titre), pas de la hauteur (Divin 20/12)
         largeur, hauteur = self.size
-        return max(70, min(largeur - 4, round(largeur * 110 / 150))), max(14, min(hauteur - 2, round(hauteur * 25 / 45)))
+        # agrandi (Divin 20/12) : 130 × 33 sur 150 × 45, contour compris
+        return max(70, min(largeur - 6, round(largeur * 130 / 150))), max(14, min(hauteur - 4, round(hauteur * 33 / 45)))
 
     def _entree(self, p: Path, largeur: int, choisi: bool, actif: bool, filtre: str = "") -> Text:
         """Une ligne de colonne : icône, nom (la partie filtrée en gras warning), › pour un dossier. Choisie dans la
@@ -203,11 +204,18 @@ class Explorateur(ModalScreen[Path | None]):
         return t
 
     def _dessine(self) -> None:
+        from textual.color import Color
+
+        from .themes import current
+
         if not self.is_mounted:
             return
         largeur, hauteur = self._taille()
         panneau = self.query_one("#explorateur-panneau", Static)
-        panneau.styles.width, panneau.styles.height = largeur, hauteur
+        # un contour arrondi dans la couleur des bordures du thème (Divin 20/12) ; deux colonnes et deux lignes de
+        # plus pour lui, le dessin garde sa largeur
+        panneau.styles.width, panneau.styles.height = largeur + 2, hauteur + 2
+        panneau.styles.border = ("round", Color.parse(current().roles()["border"]))
         fond, muted = _t("on $bg"), _t("$muted on $bg")
 
         def ligne(*morceaux) -> Text:
