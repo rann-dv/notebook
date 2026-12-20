@@ -368,6 +368,15 @@ class Lecture(ScrollView, can_focus=True):
         # trop large : on rogne les colonnes les plus larges jusqu'à ce que ça tienne
         while sum(largeurs) + 3 * colonnes + 1 > largeur and max(largeurs) > 6:
             largeurs[largeurs.index(max(largeurs))] -= 1
+        # trop étroit : toute la largeur, d'une marge à l'autre (20/12, Divin) ; la place en plus est répartie en
+        # proportion de chaque colonne, le reste de la division aux premières
+        reste = largeur - (sum(largeurs) + 3 * colonnes + 1)
+        if reste > 0:
+            total = sum(largeurs) or 1
+            ajouts = [reste * w // total for w in largeurs]
+            for c in range(reste - sum(ajouts)):
+                ajouts[c % colonnes] += 1
+            largeurs = [w + a for w, a in zip(largeurs, ajouts)]
         bord = _t("$muted")
         for n, rang in enumerate(cellules):
             ligne = Text("│", style=bord)
