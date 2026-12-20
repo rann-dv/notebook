@@ -326,7 +326,8 @@ class Lecture(ScrollView, can_focus=True):
                     # case à cocher : [ ] / [x] en rose (secondary), sans la puce, le libellé en texte
                     marque = Text(p.group(4).strip()[:3] + " ", style=_t("$secondary"))
                 elif p.group(2)[0].isdigit():
-                    marque = Text(p.group(2) + espace)          # numéro de liste : couleur du texte
+                    # numéro de liste : même couleur que les puces (20/12, Divin : « pas blanc »)
+                    marque = Text.assemble((p.group(2), _t("$secondary")), espace)
                 else:
                     marque = Text.assemble(("•", _t("$secondary")), espace)
                 tete = Text.assemble(decalage, marque)
@@ -394,12 +395,14 @@ class Lecture(ScrollView, can_focus=True):
         haut = max(0, (hauteur - len(titres)) // 2)
         actuel = self.lignes[self.curseur].section if self.lignes else -1
         carte = {}
-        for rang, (index, _) in enumerate(titres):
-            # Aether : ━━━ pour la section du curseur, ── pour toutes les autres, quel que soit le niveau
+        for rang, (index, (niveau, _)) in enumerate(titres):
+            # la longueur du trait dit l'importance du titre (20/12, Divin : « uniformes, on ne sait pas reconnaître ») :
+            # 3 pour un titre 1, 2 pour un titre 2, 1 au-delà ; la section du curseur en trait épais, un cran plus long
+            longueur = max(1, 4 - niveau)
             if index == actuel:
-                carte[haut + rang] = Text(" ━━━", style=_t("$primary"))
+                carte[haut + rang] = Text(" " * (4 - longueur) + "━" * (longueur + 1), style=_t("$primary"))
             else:
-                carte[haut + rang] = Text(" ──", style=_t("$muted"))
+                carte[haut + rang] = Text(" " * (5 - longueur) + "─" * longueur, style=_t("$muted"))
         return carte
 
     def render_line(self, y: int) -> Strip:
