@@ -1168,14 +1168,67 @@ class LecteurScreen(Screen):
     def compose(self) -> ComposeResult:
         # le nom du fichier, toujours visible en haut quel que soit le défilement (20/12, Divin) : ligne vide, « ▣ nom »
         # colonne 7, ligne vide, comme l'en-tête d'Aether
-        yield Static(Text.assemble(
-            "\n" + " " * MARGE, ("▣ ", _t("$primary")), (self.chemin.stem, _t("bold $text")), "\n",
-        ), id="lecteur-nom")
-        yield Lecture(self.source, id="lecture")
+        from textual.containers import Horizontal, Vertical
+
+        from .explorateur import Explorateur
+
+        racine = getattr(self.store, "notes_root", None) or self.chemin.parent
+        # la barre latérale à gauche (Espace e), toute la hauteur sauf la barre d'état, comme dans NeoVim
+        with Horizontal(id="lecteur-corps"):
+            yield Explorateur(racine, self.chemin, id="explorateur")
+            with Vertical(id="lecteur-page"):
+                yield Static(Text.assemble(
+                    "\n" + " " * MARGE, ("▣ ", _t("$primary")), (self.chemin.stem, _t("bold $text")), "\n",
+                ), id="lecteur-nom")
+                yield Lecture(self.source, id="lecture")
         yield Static("", id="lecteur-etat")
 
     def on_mount(self) -> None:
+        from .explorateur import Explorateur
+
+        self.query_one("#lecteur-corps").styles.height = "1fr"
+        explorateur = self.query_one(Explorateur)
+        # ouverte ou non, retenu d'un lancement à l'autre (et d'un cours à l'autre) avec les réglages du lecteur
+        explorateur.display = bool(getattr(self.app, "module_panels", {}).get("reader_explorer", False))
         self.query_one(Lecture).focus()
+
+    # Espace e / f / s / « / » : comme <leader>e, <leader>ff, <leader>sg de LazyVim (20/12, Divin : « des trucs comme
+    # dans Neovim, pour ouvrir un explorateur à gauche, pour faire une recherche »)
+    LEADER_SIMPLES = (
+        ("e", "explorateur", "Explorateur des cours"),
+        ("f", "recherche('fichiers')", "Chercher un cours"),
+        ("s", "recherche('contenu')", "Chercher dans tous les cours"),
+        ("slash", "cherche_ici", "Chercher dans ce cours"),
+    )
+
+    def focus_lecture(self) -> None:
+        self.query_one(Lecture).focus()
+
+    def action_explorateur(self) -> None:
+        """Espace e : fermée → ouverte et active ; ouverte ailleurs → active ; active → fermée (LazyVim)."""
+        from .explorateur import Explorateur
+        from .themes import save_panels
+
+        explorateur = self.query_one(Explorateur)
+        if explorateur.display and explorateur.has_focus:
+            explorateur.display = False
+            self.focus_lecture()
+        else:
+            explorateur.display = True
+            explorateur.focus()
+        panneaux = getattr(self.app, "module_panels", None)
+        if panneaux is not None:
+            panneaux["reader_explorer"] = bool(explorateur.display)
+            save_panels(panneaux)
+
+    def action_cherche_ici(self) -> None:
+        lecture = self.query_one(Lecture)
+        lecture.focus()
+        lecture.ouvre_recherche(1)
+
+    def on_explorateur_ouvre(self, message) -> None:
+        # depuis l'arbre : pas de ligne visée, le cours s'ouvre sur son premier titre
+        self._ouvre_resultat((message.chemin, None))
 
     def etat(self) -> None:
         """Barre d'état façon Aether : marque, mode, nom du cours… à droite mots, pourcentage, touches."""
@@ -1278,12 +1331,12 @@ class LecteurScreen(Screen):
 
         self.app.push_screen(ConfirmeModifs(), choisi)
 
-    def action_recherche(self) -> None:
+    def action_recherche(self, onglet: str = "contenu") -> None:
         """Ctrl+K : le panneau Recherche d'Aether sur tous les cours ; le résultat choisi s'ouvre à sa ligne."""
         from .recherche import RechercheScreen
 
         racine = getattr(self.store, "notes_root", None) or self.chemin.parent
-        self.app.push_screen(RechercheScreen(racine), self._ouvre_resultat)
+        self.app.push_screen(RechercheScreen(racine, onglet), self._ouvre_resultat)
 
     def _ouvre_resultat(self, resultat) -> None:
         if not resultat:
@@ -1291,6 +1344,9 @@ class LecteurScreen(Screen):
         chemin, ligne = resultat
         lecture = self.query_one(Lecture)
         if Path(chemin).resolve() == self.chemin.resolve():
+            if ligne is None:
+                self.focus_lecture()
+                return
             cible = ligne - (len(self.source.splitlines()) - len(lecture.brut))
             if lecture.mode != "lecture":
                 lecture.ligne_ed, lecture.col_ed = max(cible, 0), 0
