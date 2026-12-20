@@ -24,7 +24,7 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.geometry import Size
-from textual.screen import Screen
+from textual.screen import ModalScreen, Screen
 from textual.scroll_view import ScrollView
 from textual.strip import Strip
 from textual.widgets import Static
@@ -671,7 +671,14 @@ class Lecture(ScrollView, can_focus=True):
         ligne.append_text(marge if a_gauche else Text(" " * MARGE))
         if index < len(self.lignes):
             contenu = self.lignes[index].texte.copy()
-            if index == self.curseur:
+            if index == self.curseur and self.mode != "lecture":
+                # en ÉDITION / INSERTION, pas de ligne du curseur : seul le curseur, comme dans Aether (20/12, Divin)
+                contenu = Text.assemble("  ", contenu)
+                if self._pos and self._pos[0] == index:
+                    contenu.truncate(max(len(contenu.plain), 2 + self._pos[1] + 1), pad=True)
+                    x = 2 + self._pos[1]
+                    contenu.stylize(_t("$bg on $success" if self.mode == "insertion" else "$bg on $text"), x, x + 1)
+            elif index == self.curseur:
                 # ligne du curseur d'Aether : ▶ orange (warning), aplat border du ▶ jusqu'au bord
                 contenu = Text.assemble(("▶ ", _t("$warning")), contenu)
                 # l'aplat s'arrête à la marge droite, comme le texte (20/12, Divin), pas au bord de la fenêtre
@@ -818,7 +825,8 @@ class Lecture(ScrollView, can_focus=True):
                 self._touche_change()
             return True
         if touche == "escape":
-            self.sors_edition()
+            # comme Aether : sortir de l'écriture avec des modifications demande d'abord quoi en faire
+            self.screen.apres_confirmation(self.sors_edition)
             return True
         if touche == "space":
             self.app.call_later(self.app.action_which_key)
@@ -980,6 +988,54 @@ class Lecture(ScrollView, can_focus=True):
         return round(100 * self.curseur / (len(self.lignes) - 1))
 
 
+class ConfirmeModifs(ModalScreen[str | None]):
+    """Le panneau « Unsaved Changes » d'Aether, relevé au caractère près (20/12, Divin : « le même panneau ») : 50
+    colonnes sur 11 lignes, centré, sans cadre, sur le fond de la page ; derrière, la page voilée. Titre en haut à
+    gauche en gras primary, puis centrés : l'alerte en gras warning, la question en texte, les touches en italique
+    muted. Rend "enregistre", "abandonne", ou None (Échap : on reste)."""
+
+    BINDINGS = [
+        Binding("o,y", "choix('enregistre')", "Enregistrer", show=False),
+        Binding("n", "choix('abandonne')", "Abandonner", show=False),
+        Binding("escape", "choix('')", "Annuler", show=False),
+    ]
+
+    DEFAULT_CSS = """
+    ConfirmeModifs { align: center middle; background: $lb-veil 60%; }
+    #confirme-modifs { width: 50; height: 11; background: $lb-bg; }
+    """
+
+    def compose(self) -> ComposeResult:
+        def centre(texte: str, style: str) -> Text:
+            return Text(texte.center(50).rstrip(), style=_t(style))
+
+        lignes = [
+            Text(""),
+            Text("  Modifications non enregistrées", style=_t("bold $primary")),
+            Text(""),
+            Text(""),
+            centre("Tu as des modifications non enregistrées !", "bold $warning"),
+            Text(""),
+            centre("Les enregistrer avant de sortir ?", "$text"),
+            Text(""),
+            centre("o: Enregistrer  |  n: Jeter  |  Échap: Annuler", "italic $muted"),
+        ]
+        yield Static(Text("\n").join(lignes), id="confirme-modifs")
+
+    def on_mount(self) -> None:
+        # posé en ligne : le CSS de l'app (fond d'écran opaque) gagnait sur celui de l'écran et cachait la page ;
+        # Aether la laisse voir, assombrie, autour du panneau
+        from textual.color import Color
+
+        from .themes import current
+
+        self.styles.background = Color.parse(current().roles()["veil"]).with_alpha(0.6)
+        self.styles.align = ("center", "middle")
+
+    def action_choix(self, choix: str) -> None:
+        self.dismiss(choix or None)
+
+
 class LecteurScreen(Screen):
     """Le cours en plein écran. q / Échap : on le quitte, et le questionnaire de fin de cours suit s'il y en a un."""
 
@@ -1083,25 +1139,39 @@ class LecteurScreen(Screen):
             return
         self.source = texte
         lecture.modifie = False
-        self._abandon = False
         self.etat()
         self.app.notify("Enregistré.", timeout=2)
 
-    def _garde_modifs(self) -> bool:
-        """Quitter avec des modifications non enregistrées : on prévient une fois, la seconde fois on abandonne."""
-        if self.query_one(Lecture).modifie and not getattr(self, "_abandon", False):
-            self._abandon = True
-            self.app.notify("Modifications non enregistrées : Ctrl+S pour les garder, q encore pour les jeter.",
-                            severity="warning", timeout=4)
-            return True
-        return False
+    def apres_confirmation(self, suite) -> None:
+        """Lance `suite` tout de suite s'il n'y a rien à enregistrer ; sinon le panneau d'Aether d'abord : o
+        enregistre puis continue, n jette les modifications (retour au fichier enregistré) puis continue, Échap ne
+        fait rien."""
+        lecture = self.query_one(Lecture)
+        if not lecture.modifie:
+            suite()
+            return
+
+        def choisi(choix: str | None) -> None:
+            if choix == "enregistre":
+                self.action_enregistre()
+                if lecture.modifie:          # l'écriture a échoué : on ne sort pas
+                    return
+            elif choix == "abandonne":
+                lecture.entete, lecture.brut = _decoupe(self.source)
+                lecture.modifie = False
+            else:
+                return
+            suite()
+
+        self.app.push_screen(ConfirmeModifs(), choisi)
 
     def action_quitter(self) -> None:
+        self.apres_confirmation(self._quitte)
+
+    def _quitte(self) -> None:
         from . import cours
         from .quiz import QuizScreen
 
-        if self._garde_modifs():
-            return
         if cours.questions(self.chemin):
             self.app.switch_screen(QuizScreen(self.store, self.chemin, self.module, self.chapitre))
         else:
@@ -1109,6 +1179,4 @@ class LecteurScreen(Screen):
             self.app.notify("Pas de « Question de vérification » dans ce cours : pas de questionnaire.", timeout=3)
 
     def action_quitter_sans_quiz(self) -> None:
-        if self._garde_modifs():
-            return
-        self.app.pop_screen()
+        self.apres_confirmation(self.app.pop_screen)
