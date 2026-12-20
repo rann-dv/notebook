@@ -1220,7 +1220,9 @@ class LecteurScreen(Screen):
     """Le cours en plein écran. q / Échap : on le quitte, et le questionnaire de fin de cours suit s'il y en a un."""
 
     BINDINGS = [
-        Binding("i", "editer", "Éditer le cours"),
+        # depuis la lecture : e → ÉDITION, i → INSERTION directement (20/12, Divin)
+        Binding("e", "editer", "Mode édition"),
+        Binding("i", "inserer", "Mode insertion"),
         Binding("ctrl+s", "enregistre", "Enregistrer", show=False),
         Binding("ctrl+k", "recherche", "Chercher dans tous les cours"),
         # Alt+J : l'explorateur flottant (Alt+M ou Échap le referme), comme le passage aux panneaux de gauche ailleurs
@@ -1326,7 +1328,7 @@ class LecteurScreen(Screen):
             if r["texte"] and not r["resultats"]:
                 gauche.append("  aucun résultat", style=_t("$warning on $bg"))
         aide = {
-            "lecture": "Entrée plier  i éditer  q questionnaire",
+            "lecture": "Entrée plier  e éditer  i insérer  q questionnaire",
             "edition": "i insérer  dd  u annuler  Échap lecture  Ctrl+S",
             "insertion": "Échap édition  Ctrl+S enregistrer",
         }[lecture.mode]
@@ -1390,8 +1392,17 @@ class LecteurScreen(Screen):
         self.query_one(Lecture).action_tableaux_style()
 
     def action_editer(self) -> None:
-        """i : ÉDITION sur place, la mise en page du lecteur gardée (20/12, Divin)."""
+        """e : ÉDITION sur place, la mise en page du lecteur gardée (20/12, Divin)."""
         self.query_one(Lecture).entre_edition()
+
+    def action_inserer(self) -> None:
+        """i : INSERTION tout de suite, au début du texte de la ligne du curseur (comme i en ÉDITION)."""
+        lecture = self.query_one(Lecture)
+        lecture.entre_edition()
+        lecture._instantane()
+        lecture.mode = "insertion"
+        lecture._reconstruit()
+        self.etat()
 
     def action_enregistre(self) -> None:
         lecture = self.query_one(Lecture)
