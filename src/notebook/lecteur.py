@@ -263,7 +263,10 @@ class Lecture(ScrollView, can_focus=True):
                     code.append(brut[i].replace("\t", "    "))
                     i += 1
                 i += 1
-                bord = _t("$border")
+                # cadre PLEIN (20/12, Divin) : l'aplat element, un cran plus clair que le fond, sous tout le bloc, bords
+                # compris ; le code garde ses couleurs de rôles, posées sur cet aplat
+                bord = _t("$border on $element")
+                fond = _t("on $element")
                 nombre = len(code)
                 ajoute(Text(f"▾ {langage or 'code'} · {nombre} ligne{'s' if nombre > 1 else ''}", style=_t("italic $muted")))
                 interieur = largeur - 4
@@ -273,6 +276,7 @@ class Lecture(ScrollView, can_focus=True):
                         texte_code.truncate(interieur - 1)
                         texte_code.append("…", style=_t("$muted"))
                     texte_code.truncate(interieur, pad=True)
+                    texte_code.stylize(fond)
                     ajoute(Text.assemble(("│ ", bord), texte_code, (" │", bord)))
                 ajoute(Text("╰" + "─" * (largeur - 2) + "╯", style=bord))
                 continue
