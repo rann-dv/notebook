@@ -274,6 +274,8 @@ class Lecture(ScrollView, can_focus=True):
         self._attente = ""         # d en attente de dd
         self._registre: list[str] = []
         self._dernier_j = 0.0
+        # Recherche dans le cours, comme Aether (/ ? Ctrl+F) : None, ou {texte, sens, fixee, resultats, rang}
+        self.recherche: dict | None = None
         self.plies: set[int] = set()
         self.lignes: list[Ligne] = []
         self.titres: list[tuple[int, str]] = []      # (niveau, texte) de chaque titre, dans l'ordre
@@ -960,12 +962,105 @@ class Lecture(ScrollView, can_focus=True):
         self._touche_change()
         return True
 
+    # ── recherche dans le cours (Aether : /, ?, Ctrl+F) ──────────────────────────────────────────────
+    # La recherche s'écrit dans la barre d'état (badge RECHERCHE, « /texte » en gras primary) et le curseur saute au
+    # résultat à chaque lettre ; Entrée la fixe (« /texte [2/8] »), n / N passent au suivant / précédent, Échap
+    # l'efface. Casse intelligente comme vim : sans majuscule, la casse ne compte pas.
+
+    def _ici(self) -> tuple[int, int]:
+        if self.mode != "lecture":
+            return self.ligne_ed, self.col_ed
+        return (self.lignes[self.curseur].source if self.lignes else 0), 0
+
+    def ouvre_recherche(self, sens: int = 1) -> None:
+        self.recherche = {"texte": "", "sens": sens, "fixee": False, "resultats": [], "rang": -1,
+                          "depart": self._ici()}
+        self.screen.etat()
+
+    def _trouve(self) -> None:
+        r = self.recherche
+        texte = r["texte"]
+        r["resultats"], r["rang"] = [], -1
+        if texte:
+            casse = 0 if texte != texte.lower() else re.IGNORECASE
+            motif = re.compile(re.escape(texte), casse)
+            r["resultats"] = [(n, m.start()) for n, ligne in enumerate(self.brut) for m in motif.finditer(ligne)]
+        if r["resultats"]:
+            depart = r["depart"]
+            if r["sens"] > 0:
+                r["rang"] = next((k for k, pos in enumerate(r["resultats"]) if pos >= depart), 0)
+            else:
+                r["rang"] = max((k for k, pos in enumerate(r["resultats"]) if pos < depart),
+                                default=len(r["resultats"]) - 1)
+            self._va_resultat()
+        self.screen.etat()
+
+    def _va_resultat(self) -> None:
+        r = self.recherche
+        ligne, col = r["resultats"][r["rang"]]
+        if self.mode != "lecture":
+            self.ligne_ed, self.col_ed = ligne, col
+            self._reconstruit()
+            return
+        rang = max((n for n, l in enumerate(self.lignes) if 0 <= l.source <= ligne), default=0)
+        self._place(rang)
+
+    def suivant(self, pas: int) -> None:
+        r = self.recherche
+        if not r or not r["resultats"]:
+            return
+        r["rang"] = (r["rang"] + pas * r["sens"]) % len(r["resultats"])
+        self._va_resultat()
+        self.screen.etat()
+
+    def _touche_recherche(self, touche: str, car: str | None) -> bool:
+        """Frappe pendant qu'on écrit la recherche : tout va dans la barre, rien dans le cours."""
+        r = self.recherche
+        if touche == "escape":
+            self.recherche = None
+            self.screen.etat()
+        elif touche == "enter":
+            if r["texte"]:
+                r["fixee"] = True
+            else:
+                self.recherche = None
+            self.screen.etat()
+        elif touche == "backspace":
+            if not r["texte"]:
+                self.recherche = None
+                self.screen.etat()
+            else:
+                r["texte"] = r["texte"][:-1]
+                self._trouve()
+        elif car is not None:
+            r["texte"] += car
+            self._trouve()
+        return True
+
     async def _on_key(self, event) -> None:
+        touche = event.key
+        car = event.character if event.is_printable and event.character else None
+        r = self.recherche
+        traite = False
+        if r and not r["fixee"]:
+            traite = self._touche_recherche(touche, car)
+        elif touche == "ctrl+f" or (car in ("/", "?") and self.mode != "insertion"):
+            self.ouvre_recherche(-1 if car == "?" else 1)
+            traite = True
+        elif r and r["fixee"] and self.mode != "insertion" and car in ("n", "N"):
+            self.suivant(1 if car == "n" else -1)
+            traite = True
+        elif r and r["fixee"] and touche == "escape":
+            self.recherche = None
+            self.screen.etat()
+            traite = True
+        if traite:
+            event.stop()
+            event.prevent_default()
+            return
         if self.mode == "lecture":
             await super()._on_key(event)
             return
-        touche = event.key
-        car = event.character if event.is_printable and event.character else None
         if touche == "ctrl+s":
             event.stop()
             event.prevent_default()
@@ -1084,7 +1179,16 @@ class LecteurScreen(Screen):
         badge, role = {
             "edition": (" ÉDITION ", "$primary"), "insertion": (" INSERTION ", "$success"),
         }.get(lecture.mode, (" LECTURE ", "$muted"))
+        r = lecture.recherche
+        if r:
+            # Aether : badge SEARCH (puis SEARCH LOCKED) en gras sur primary, la recherche en gras primary à côté
+            badge, role = (" RECHERCHE FIXÉE " if r["fixee"] else " RECHERCHE "), "$primary"
         gauche = Text.assemble((" logbook  ", _t("$muted on $bg")), (badge, _t(f"bold $bg on {role}")))
+        if r:
+            compte = f" [{r['rang'] + 1}/{len(r['resultats'])}]" if r["fixee"] and r["resultats"] else ""
+            gauche.append(f" {'/' if r['sens'] > 0 else '?'}{r['texte']}{compte}", style=_t("bold $primary on $bg"))
+            if r["texte"] and not r["resultats"]:
+                gauche.append("  aucun résultat", style=_t("$warning on $bg"))
         aide = {
             "lecture": "Entrée plier  i éditer  q questionnaire",
             "edition": "i insérer  dd  u annuler  Échap lecture  Ctrl+S",
