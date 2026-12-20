@@ -50,6 +50,48 @@ _ROLE_TITRE = {1: "$primary", 2: "$success", 3: "$warning"}
 CODE = "$success on $border"
 
 
+_CALLOUT = re.compile(r"^\[!(\w+)\][+-]?\s*(.*)$")
+# type de callout → (icône Nerd Font, rôle du thème)
+_CALLOUTS = {
+    "note": ("󰋽", "$info"), "info": ("󰋽", "$info"), "abstract": ("󰨸", "$info"), "summary": ("󰨸", "$info"),
+    "tip": ("󰌶", "$success"), "hint": ("󰌶", "$success"), "success": ("󰄬", "$success"), "check": ("󰄬", "$success"),
+    "question": ("󰘥", "$warning"), "warning": ("󰀪", "$warning"), "caution": ("󰀪", "$warning"),
+    "danger": ("󰅚", "$error"), "error": ("󰅚", "$error"), "bug": ("󰃤", "$error"),
+    "example": ("󰉹", "$secondary"), "quote": ("󰉾", "$muted"),
+}
+
+
+def _colore(code: list[str], langage: str) -> list[Text]:
+    """Coloration syntaxique par RÔLES du thème (pas les couleurs de Pygments) : mots-clés primary, chaînes success,
+    nombres warning, fonctions et noms intégrés info, commentaires muted, le reste en texte."""
+    try:
+        from pygments.lexers import get_lexer_by_name
+        from pygments.token import Comment, Keyword, Name, Number, String
+        from pygments.util import ClassNotFound
+    except ImportError:
+        return [Text(ligne, style=_t("$text")) for ligne in code]
+    try:
+        lexer = get_lexer_by_name(langage) if langage else None
+    except ClassNotFound:
+        lexer = None
+    if lexer is None:
+        return [Text(ligne, style=_t("$text")) for ligne in code]
+    roles = ((Comment, "$muted"), (String, "$success"), (Number, "$warning"), (Keyword, "$primary"),
+             (Name.Function, "$info"), (Name.Builtin, "$info"))
+    lignes, courante = [], Text(style=_t("$text"))
+    for jeton, valeur in lexer.get_tokens("\n".join(code)):
+        style = next((role for famille, role in roles if jeton in famille), "$text")
+        for n, bout in enumerate(valeur.split("\n")):
+            if n:
+                lignes.append(courante)
+                courante = Text(style=_t("$text"))
+            if bout:
+                courante.append(bout, style=_t(style))
+    if courante.plain or len(lignes) < len(code):
+        lignes.append(courante)
+    return lignes[:len(code)] + [Text("") for _ in range(len(code) - len(lignes))]
+
+
 def _couleur_titre(niveau: int) -> str:
     return _ROLE_TITRE.get(niveau, "$secondary")
 
@@ -211,17 +253,28 @@ class Lecture(ScrollView, can_focus=True):
                 i += 1
                 continue
             if _CLOTURE.match(ligne):
-                # bloc de code : un aplat plein, de la même largeur sur toutes ses lignes (20/12, Divin : pas les
-                # ─── ni la barre │ d'Aether, et l'aplat posé sous le texte seulement donnait un bloc en escalier)
-                fond = _t("$text on $element")
+                # bloc de code façon Tsuzuri (20/12, Divin) : « ▾ langage · n lignes » en muted italique, puis un cadre
+                # arrondi ╭─╮ en border, le code coloré par rôle ; une ligne trop longue finit par …
+                langage = _CLOTURE.match(ligne).group(0).strip()
+                langage = ligne.strip()[len(langage):].strip() or ""
                 i += 1
                 code = []
                 while i < len(brut) and not _CLOTURE.match(brut[i]):
                     code.append(brut[i].replace("\t", "    "))
                     i += 1
                 i += 1
-                for c in code or [""]:
-                    ajoute(Text(" " + c[:largeur - 2].ljust(largeur - 1), style=fond))
+                bord = _t("$border")
+                nombre = len(code)
+                ajoute(Text(f"▾ {langage or 'code'} · {nombre} ligne{'s' if nombre > 1 else ''}", style=_t("italic $muted")))
+                interieur = largeur - 4
+                ajoute(Text("╭" + "─" * (largeur - 2) + "╮", style=bord))
+                for texte_code in _colore(code, langage):
+                    if len(texte_code.plain) > interieur:
+                        texte_code.truncate(interieur - 1)
+                        texte_code.append("…", style=_t("$muted"))
+                    texte_code.truncate(interieur, pad=True)
+                    ajoute(Text.assemble(("│ ", bord), texte_code, (" │", bord)))
+                ajoute(Text("╰" + "─" * (largeur - 2) + "╯", style=bord))
                 continue
             if _TRAIT.match(ligne):
                 ajoute(Text("─" * largeur, style=_t("$muted")))
@@ -235,12 +288,29 @@ class Lecture(ScrollView, can_focus=True):
                 self._table(table, largeur, ajoute)
                 continue
             if ligne.lstrip().startswith(">"):
-                # citation : ┃ et texte en gris italique ; la suite d'une ligne coupée en retrait, sans barre
-                morceau = re.sub(r"^\s*>\s?", "", ligne)
-                morceau = re.sub(r"^\[!(\w+)\][+-]?\s*", lambda c: c.group(1).upper() + " — ", morceau)
-                barre = Text("┃ ", style=_t("$muted"))
-                enveloppe(en_ligne(morceau, "italic $muted"), largeur - 2, barre, Text("  "))
-                i += 1
+                # citation façon Tsuzuri : ▎ sur CHAQUE ligne, coupures comprises, texte muted italique. Un callout
+                # (> [!note] Titre) : ▎ et « icône Type » en gras dans la couleur de son type, puis le titre, puis le texte
+                bloc = []
+                while i < len(brut) and brut[i].lstrip().startswith(">"):
+                    bloc.append(re.sub(r"^\s*>\s?", "", brut[i]))
+                    i += 1
+                appel = _CALLOUT.match(bloc[0])
+                if appel:
+                    sorte = appel.group(1).lower()
+                    icone, role = _CALLOUTS.get(sorte, ("󰋽", "$info"))
+                    barre = Text("▎ ", style=_t(role))
+                    ajoute(Text.assemble(barre, (f"{icone} {sorte.capitalize()}", _t(f"bold {role}"))))
+                    if appel.group(2).strip():
+                        enveloppe(en_ligne(" " + appel.group(2).strip(), "bold $text"), largeur - 2, barre, barre)
+                    corps, style = bloc[1:], "$text"
+                else:
+                    barre = Text("▎ ", style=_t("$border"))
+                    corps, style = bloc, "italic $muted"
+                for morceau in corps:
+                    if morceau.strip():
+                        enveloppe(en_ligne(morceau, style), largeur - 2, barre, barre)
+                    else:
+                        ajoute(barre.copy())
                 continue
             p = _PUCE.match(ligne)
             if p:
