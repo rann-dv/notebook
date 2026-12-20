@@ -145,12 +145,11 @@ class Lecture(ScrollView, can_focus=True):
         Binding("k,up", "bouge(-1)", "Haut", show=False),
         Binding("l,down", "bouge(1)", "Bas", show=False),
         Binding("ctrl+u,pageup", "demi(-1)", "Demi-page haut", show=False),
-        Binding("ctrl+d,pagedown,space", "demi(1)", "Demi-page bas", show=False),
+        # pas Espace : c'est le menu which-key de l'app (Espace u : réglages d'affichage du lecteur)
+        Binding("ctrl+d,pagedown", "demi(1)", "Demi-page bas", show=False),
         Binding("g,home", "extremite(0)", "Début", show=False),
         Binding("G,shift+g,end", "extremite(1)", "Fin", show=False),
         Binding("enter,tab", "plie", "Plier le titre"),
-        Binding("c", "carte_cote", "Mini-carte à gauche / à droite"),
-        Binding("t", "tableaux_largeur", "Tableaux pleine largeur / au contenu"),
         Binding("K,shift+k", "titre(-1)", "Titre précédent", show=False),
         Binding("L,shift+l", "titre(1)", "Titre suivant", show=False),
     ]
@@ -191,6 +190,17 @@ class Lecture(ScrollView, can_focus=True):
 
     def _carte_a_gauche(self) -> bool:
         return self._reglage("reader_map_left")
+
+    def action_tableaux_style(self) -> None:
+        """Espace u s : tableaux façon Aether (│ ┼, en-têtes accent) ou façon Tsuzuri (quadrillés ┌┬┐ ├┼┤ └┴┘, en-têtes
+        primary), 20/12, Divin ; retenu."""
+        from .themes import save_panels
+
+        panneaux = self.app.module_panels
+        panneaux["reader_tables_aether"] = not panneaux.get("reader_tables_aether", True)
+        save_panels(panneaux)
+        self._construit()
+        self.app.notify("Tableaux façon " + ("Aether." if panneaux["reader_tables_aether"] else "Tsuzuri."), timeout=2)
 
     def action_tableaux_largeur(self) -> None:
         """t : tableaux sur toute la largeur ou à la largeur de leur contenu (20/12, Divin), retenu."""
@@ -375,9 +385,10 @@ class Lecture(ScrollView, can_focus=True):
             return
         entete = bool(separateur) and separateur[0] == 1
         colonnes = max(len(r) for r in rangs_texte)
+        aether = self._reglage("reader_tables_aether")
         cellules = []
         for n, r in enumerate(rangs_texte):
-            style = "bold $accent" if entete and n == 0 else "$text"
+            style = ("bold $accent" if aether else "bold $primary") if entete and n == 0 else "$text"
             cellules.append([en_ligne(r[c], style) if c < len(r) else Text("") for c in range(colonnes)])
         largeurs = [max(len(rang[c].plain) for rang in cellules) for c in range(colonnes)]
         # trop large : on rogne les colonnes les plus larges jusqu'à ce que ça tienne
@@ -392,6 +403,25 @@ class Lecture(ScrollView, can_focus=True):
             for c in range(reste - sum(ajouts)):
                 ajouts[c % colonnes] += 1
             largeurs = [w + a for w, a in zip(largeurs, ajouts)]
+        if not aether:
+            # Tsuzuri : quadrillé, un trait entre chaque rangée, bordures en border
+            bord = _t("$border")
+            trait = lambda g, m, d: Text(g + m.join("─" * (w + 2) for w in largeurs) + d, style=bord)
+            ajoute(trait("┌", "┬", "┐"))
+            for n, rang in enumerate(cellules):
+                ligne = Text("│", style=bord)
+                for c, cellule in enumerate(rang):
+                    cellule = cellule.copy()
+                    cellule.truncate(largeurs[c], overflow="ellipsis", pad=True)
+                    ligne.append(" ")
+                    ligne.append_text(cellule)
+                    ligne.append(" ")
+                    ligne.append("│", style=bord)
+                ajoute(ligne)
+                if n < len(cellules) - 1:
+                    ajoute(trait("├", "┼", "┤"))
+            ajoute(trait("└", "┴", "┘"))
+            return
         bord = _t("$muted")
         for n, rang in enumerate(cellules):
             ligne = Text("│", style=bord)
@@ -561,6 +591,28 @@ class LecteurScreen(Screen):
         )
         place = max(1, barre.size.width - len(gauche.plain) - len(droite.plain))
         barre.update(Text.assemble(gauche, (" " * place, _t("on $bg")), droite))
+
+    # Espace u : réglages d'affichage du lecteur, dans le menu which-key comme partout dans logbook (20/12, Divin :
+    # « dans tous les cas il y aura Espace »)
+    LEADER_GROUPS = {
+        "u": (
+            "Interface",
+            (
+                ("c", "carte_cote", "Mini-carte des titres à gauche / à droite"),
+                ("t", "tableaux_largeur", "Tableaux pleine largeur / à la largeur du contenu"),
+                ("s", "tableaux_style", "Tableaux façon Aether / façon Tsuzuri"),
+            ),
+        ),
+    }
+
+    def action_carte_cote(self) -> None:
+        self.query_one(Lecture).action_carte_cote()
+
+    def action_tableaux_largeur(self) -> None:
+        self.query_one(Lecture).action_tableaux_largeur()
+
+    def action_tableaux_style(self) -> None:
+        self.query_one(Lecture).action_tableaux_style()
 
     def action_quitter(self) -> None:
         from . import cours
