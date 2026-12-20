@@ -302,6 +302,13 @@ class Lecture(ScrollView, can_focus=True):
         return self.app.module_panels.get(nom, True) if hasattr(self.app, "module_panels") else True
 
     def _carte_a_gauche(self) -> bool:
+        # explorateur ouvert : la mini-carte passe à droite, la barre latérale occupe la gauche (20/12, Divin) ; le
+        # réglage enregistré (Espace u c) reste tel quel
+        try:
+            if self.screen.query_one("#explorateur").display:
+                return False
+        except Exception:
+            pass
         return self._reglage("reader_map_left")
 
     def action_tableaux_style(self) -> None:
@@ -648,6 +655,7 @@ class Lecture(ScrollView, can_focus=True):
         trait épais et en couleur (Aether : ━━━ pour la section en cours, ── pour les autres)."""
         if not self.titres:
             return {}
+
         titres = list(enumerate(self.titres))
         if len(titres) > hauteur - 2:
             pas = len(titres) / (hauteur - 2)
@@ -1145,6 +1153,9 @@ class LecteurScreen(Screen):
         Binding("i", "editer", "Éditer le cours"),
         Binding("ctrl+s", "enregistre", "Enregistrer", show=False),
         Binding("ctrl+k", "recherche", "Chercher dans tous les cours"),
+        # Alt+J / Alt+M : barre latérale ↔ contenu, comme les panneaux du reste de logbook (J gauche, M droite)
+        Binding("alt+j", "vers_explorateur", "Barre latérale", show=False),
+        Binding("alt+m", "vers_contenu", "Contenu", show=False),
         Binding("q,escape", "quitter", "Quitter → questionnaire"),
         Binding("Q,shift+q", "quitter_sans_quiz", "Quitter sans questionnaire", show=False),
     ]
@@ -1204,6 +1215,30 @@ class LecteurScreen(Screen):
     def focus_lecture(self) -> None:
         self.query_one(Lecture).focus()
 
+    def _montre_explorateur(self, visible: bool) -> None:
+        from .explorateur import Explorateur
+        from .themes import save_panels
+
+        explorateur = self.query_one(Explorateur)
+        explorateur.display = visible
+        lecture = self.query_one(Lecture)
+        lecture.refresh()                     # la mini-carte change de côté
+        panneaux = getattr(self.app, "module_panels", None)
+        if panneaux is not None:
+            panneaux["reader_explorer"] = visible
+            save_panels(panneaux)
+
+    def action_vers_explorateur(self) -> None:
+        """Alt+J : la barre latérale (ouverte au besoin) prend la main."""
+        from .explorateur import Explorateur
+
+        if not self.query_one(Explorateur).display:
+            self._montre_explorateur(True)
+        self.query_one(Explorateur).focus()
+
+    def action_vers_contenu(self) -> None:
+        self.focus_lecture()
+
     def action_explorateur(self) -> None:
         """Espace e : fermée → ouverte et active ; ouverte ailleurs → active ; active → fermée (LazyVim)."""
         from .explorateur import Explorateur
@@ -1211,15 +1246,11 @@ class LecteurScreen(Screen):
 
         explorateur = self.query_one(Explorateur)
         if explorateur.display and explorateur.has_focus:
-            explorateur.display = False
+            self._montre_explorateur(False)
             self.focus_lecture()
         else:
-            explorateur.display = True
+            self._montre_explorateur(True)
             explorateur.focus()
-        panneaux = getattr(self.app, "module_panels", None)
-        if panneaux is not None:
-            panneaux["reader_explorer"] = bool(explorateur.display)
-            save_panels(panneaux)
 
     def action_cherche_ici(self) -> None:
         lecture = self.query_one(Lecture)
