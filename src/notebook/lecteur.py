@@ -33,7 +33,7 @@ RETRAIT = 9          # le texte commence colonne 9, le ▶ du curseur en 7-8 (Ae
 
 _TITRE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _TRAIT = re.compile(r"^\s*(-{3,}|\*{3,}|_{3,})\s*$")
-_PUCE = re.compile(r"^(\s*)([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?(.*)$")
+_PUCE = re.compile(r"^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?(.*)$")
 _CLOTURE = re.compile(r"^\s*(```|~~~)")
 # en ligne : `code`, **gras**, *italique*, ==surligné==, [[lien|alias]], [texte](url)
 _EN_LIGNE = re.compile(
@@ -94,7 +94,6 @@ class Ligne:
     texte: Text
     titre: int = -1       # index du titre si la ligne EST un titre
     section: int = -1     # index du titre sous lequel elle se trouve
-    marge: bool = False   # ligne posée deux colonnes plus à gauche que le texte (le titre du fichier, colonne 7)
 
 
 class Lecture(ScrollView, can_focus=True):
@@ -162,11 +161,6 @@ class Lecture(ScrollView, can_focus=True):
             for n, morceau in enumerate(texte.wrap(console, max(10, largeur_ligne))):
                 ajoute(Text.assemble((tete if n == 0 else suite) or Text(""), morceau))
 
-        # le nom du fichier en tête, comme Aether : une ligne vide, puis « ▣ nom » colonne 7, deux colonnes avant le texte
-        if self.nom:
-            ajoute(Text(""))
-            lignes.append(Ligne(Text.assemble(("▣ ", _t("$primary")), (self.nom, _t("bold $text"))), marge=True))
-            ajoute(Text(""))
         # Aether rend le fichier ligne à ligne : pas de paragraphes fusionnés, les lignes vides gardées telles quelles
         i, brut = 0, self.brut
         while i < len(brut):
@@ -235,15 +229,18 @@ class Lecture(ScrollView, can_focus=True):
             p = _PUCE.match(ligne)
             if p:
                 decalage = Text(" " * len(p.group(1).replace("\t", "    ")))
-                if p.group(3):
-                    # case à cocher : [ ] / [x] en rose (secondary), le libellé en texte
-                    marque = Text(p.group(3).strip()[:3] + " ", style=_t("$secondary"))
+                # l'espacement du fichier entre la marque et le texte est gardé tel quel, comme Aether
+                # (« *   texte » donne « •   texte », pas « • texte ») ; la suite d'une ligne coupée s'aligne sur le texte
+                espace = p.group(3).replace("\t", "    ")
+                if p.group(4):
+                    # case à cocher : [ ] / [x] en rose (secondary), sans la puce, le libellé en texte
+                    marque = Text(p.group(4).strip()[:3] + " ", style=_t("$secondary"))
                 elif p.group(2)[0].isdigit():
-                    marque = Text(p.group(2) + " ")             # numéro de liste : couleur du texte
+                    marque = Text(p.group(2) + espace)          # numéro de liste : couleur du texte
                 else:
-                    marque = Text("• ", style=_t("$secondary"))
+                    marque = Text.assemble(("•", _t("$secondary")), espace)
                 tete = Text.assemble(decalage, marque)
-                enveloppe(en_ligne(p.group(4)), largeur - len(tete.plain), tete, Text(" " * len(tete.plain)))
+                enveloppe(en_ligne(p.group(5)), largeur - len(tete.plain), tete, Text(" " * len(tete.plain)))
                 i += 1
                 continue
             enveloppe(en_ligne(ligne.strip()), largeur)
@@ -330,9 +327,7 @@ class Lecture(ScrollView, can_focus=True):
         ligne.append_text(marge)
         if index < len(self.lignes):
             contenu = self.lignes[index].texte.copy()
-            if self.lignes[index].marge:
-                pass                                    # colonne 7 : pas de place réservée au ▶
-            elif index == self.curseur:
+            if index == self.curseur:
                 # ligne du curseur d'Aether : ▶ orange (warning), aplat border du ▶ jusqu'au bord
                 contenu = Text.assemble(("▶ ", _t("$warning")), contenu)
                 contenu.truncate(largeur - MARGE, pad=True)
@@ -403,6 +398,7 @@ class LecteurScreen(Screen):
     DEFAULT_CSS = """
     LecteurScreen { background: $lb-bg; }
     #lecteur-etat { height: 1; background: $lb-bg; }
+    #lecteur-nom { height: 3; background: $lb-bg; }
     """
 
     def __init__(self, store, chemin: Path, module=None, chapitre=None) -> None:
@@ -415,7 +411,12 @@ class LecteurScreen(Screen):
         self.mots = len(re.findall(r"\w+", "\n".join(_sans_entete(self.source))))
 
     def compose(self) -> ComposeResult:
-        yield Lecture(self.source, nom=self.chemin.stem, id="lecture")
+        # le nom du fichier, toujours visible en haut quel que soit le défilement (20/12, Divin) : ligne vide, « ▣ nom »
+        # colonne 7, ligne vide, comme l'en-tête d'Aether
+        yield Static(Text.assemble(
+            "\n" + " " * MARGE, ("▣ ", _t("$primary")), (self.chemin.stem, _t("bold $text")), "\n",
+        ), id="lecteur-nom")
+        yield Lecture(self.source, id="lecture")
         yield Static("", id="lecteur-etat")
 
     def on_mount(self) -> None:
@@ -428,11 +429,9 @@ class LecteurScreen(Screen):
             lecture = self.query_one(Lecture)
         except Exception:
             return
-        nom = re.sub(r"^\(\w\)\s*", "", self.chemin.stem)
         # barre d'état d'Aether : tout en muted sur le fond, sauf le badge du mode (gras, fond sur aplat muted)
         gauche = Text.assemble(
             (" logbook  ", _t("$muted on $bg")), (" LECTURE ", _t("bold $bg on $muted")),
-            ("  " + nom, _t("$muted on $bg")),
         )
         droite = Text.assemble(
             (f"{self.mots} mots  {lecture.pourcentage()}%  Entrée plier  q questionnaire ", _t("$muted on $bg")),
