@@ -29,7 +29,7 @@ from textual.widgets import Static
 from .themes import couleur as _t
 
 MARGE = 7            # la mini-carte des titres tient dans les 7 premières colonnes, comme dans Aether
-LARGEUR_MAX = 110    # au-delà, une ligne de lecture devient pénible à suivre
+RETRAIT = 9          # le texte commence colonne 9, le ▶ du curseur en 7-8 (Aether)
 
 _TITRE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _TRAIT = re.compile(r"^\s*(-{3,}|\*{3,}|_{3,})\s*$")
@@ -40,34 +40,36 @@ _EN_LIGNE = re.compile(
     r"(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|==[^=]+==|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|(?<![\w*])\*[^*\s][^*]*\*(?!\w)|(?<!\w)_[^_\s][^_]*_(?!\w))"
 )
 
-
-@dataclass
-class Ligne:
-    texte: Text
-    titre: int = -1       # index du titre si la ligne EST un titre
-    section: int = -1     # index du titre sous lequel elle se trouve
+# LES COULEURS SONT DES RÔLES DU THÈME (20/12, Divin : « les thèmes sont selon le rôle de chaque élément, c'est comme ça
+# que le moteur de thème a été créé »). Relevé au pixel sur Aether en thème Dracula, puis chaque couleur rapportée au
+# rôle qui la porte dans la palette Dracula de logbook (themes.py, reprise d'Aether) :
+#   titre 1 violet = primary · titre 2 vert = success · titre 3 orange = warning · titre 4+ rose = secondary
+#   citations, traits, bordures, cadre du code = muted (le « comment » de Dracula)
+#   en-têtes de tableau cyan = accent · code = success sur l'aplat border (#44475a) · ligne du curseur = aplat border
+_ROLE_TITRE = {1: "$primary", 2: "$success", 3: "$warning"}
+CODE = "$success on $border"
 
 
 def _couleur_titre(niveau: int) -> str:
-    return {1: "$primary", 2: "$secondary", 3: "$accent"}.get(niveau, "$info")
+    return _ROLE_TITRE.get(niveau, "$secondary")
 
 
 def en_ligne(source: str, style: str = "$text") -> Text:
-    """Le markdown en ligne d'une phrase en Text Rich (couleurs du thème)."""
+    """Le markdown en ligne d'une phrase en Text Rich. Le gras et l'italique gardent la couleur de base (gras d'une
+    citation : gris italique gras, comme dans Aether) ; le code garde son aplat partout."""
     texte = Text(style=_t(style))
     position = 0
     for m in _EN_LIGNE.finditer(source):
         texte.append(source[position:m.start()])
         bout = m.group(0)
         if bout.startswith("`"):
-            texte.append(bout[1:-1], style=_t("$success on $element"))
+            texte.append(bout[1:-1], style=_t(CODE))
         elif bout.startswith(("**", "__")):
             texte.append(bout[2:-2], style="bold")
         elif bout.startswith("=="):
             texte.append(bout[2:-2], style=_t("$bg on $warning"))
         elif bout.startswith("[["):
-            cible = bout[2:-2]
-            texte.append(cible.split("|", 1)[-1], style=_t("underline $info"))
+            texte.append(bout[2:-2].split("|", 1)[-1], style=_t("underline $info"))
         elif bout.startswith("["):
             texte.append(bout[1:bout.index("]")], style=_t("underline $info"))
         else:
@@ -77,14 +79,21 @@ def en_ligne(source: str, style: str = "$text") -> Text:
     return texte
 
 
-def _sans_commentaires(source: str) -> list[str]:
-    """Frontmatter et commentaires HTML (le « Lu par logbook » du bloc Progression) ne se lisent pas."""
+def _sans_entete(source: str) -> list[str]:
+    """Le frontmatter ne se lit pas (frontmatter_hidden d'Aether). Les commentaires HTML, eux, s'affichent tels quels :
+    Aether les montre (le « Lu par logbook » du bloc Progression compris)."""
     if source.startswith("---\n"):
         fin = source.find("\n---", 4)
         if fin != -1:
-            source = source[fin + 4:]
-    source = re.sub(r"<!--.*?-->", "", source, flags=re.DOTALL)
+            source = source[fin + 4:].lstrip("\n")
     return source.splitlines()
+
+
+@dataclass
+class Ligne:
+    texte: Text
+    titre: int = -1       # index du titre si la ligne EST un titre
+    section: int = -1     # index du titre sous lequel elle se trouve
 
 
 class Lecture(ScrollView, can_focus=True):
@@ -108,7 +117,7 @@ class Lecture(ScrollView, can_focus=True):
 
     def __init__(self, source: str, **kwargs) -> None:
         super().__init__(**kwargs)
-        self.brut = _sans_commentaires(source)
+        self.brut = _sans_entete(source)
         self.plies: set[int] = set()
         self.lignes: list[Ligne] = []
         self.titres: list[tuple[int, str]] = []      # (niveau, texte) de chaque titre, dans l'ordre
@@ -131,10 +140,8 @@ class Lecture(ScrollView, can_focus=True):
         return self.scrollable_content_region.width or self.size.width
 
     def _colonne(self) -> tuple[int, int]:
-        """(retrait, largeur) de la colonne de lecture : centrée dans ce qui reste après la marge."""
-        reste = max(20, self._utile() - MARGE - 2)
-        largeur = min(LARGEUR_MAX, reste)
-        return MARGE + (reste - largeur) // 2, largeur
+        """(retrait, largeur) : toute la largeur, du retrait de 9 à deux colonnes du bord, comme Aether."""
+        return RETRAIT, max(20, self._utile() - RETRAIT - 2)
 
     def _construit(self) -> None:
         self._largeur = self._utile()
@@ -146,18 +153,13 @@ class Lecture(ScrollView, can_focus=True):
         cache_niveau = None          # niveau d'un titre plié : on saute jusqu'au titre de niveau égal ou supérieur
 
         def ajoute(texte: Text, **champs) -> None:
-            if cache_niveau is None:
-                lignes.append(Ligne(texte, section=section, **champs))
+            lignes.append(Ligne(texte, section=section, **champs))
 
-        def blanc() -> None:
-            if cache_niveau is None and lignes and lignes[-1].texte.plain.strip():
-                lignes.append(Ligne(Text(""), section=section))
-
-        def enveloppe(texte: Text, largeur_ligne: int, prefixe: Text | None = None, suite: Text | None = None) -> None:
+        def enveloppe(texte: Text, largeur_ligne: int, tete: Text | None = None, suite: Text | None = None) -> None:
             for n, morceau in enumerate(texte.wrap(console, max(10, largeur_ligne))):
-                tete = (prefixe if n == 0 else suite) or Text("")
-                ajoute(Text.assemble(tete, morceau))
+                ajoute(Text.assemble((tete if n == 0 else suite) or Text(""), morceau))
 
+        # Aether rend le fichier ligne à ligne : pas de paragraphes fusionnés, les lignes vides gardées telles quelles
         i, brut = 0, self.brut
         while i < len(brut):
             ligne = brut[i]
@@ -168,46 +170,43 @@ class Lecture(ScrollView, can_focus=True):
                     cache_niveau = None
                 index = len(titres)
                 titres.append((niveau, m.group(2)))
-                if cache_niveau is None:
-                    blanc()
-                    section = index
-                    plie = index in self.plies
-                    couleur = _couleur_titre(niveau)
-                    texte = Text.assemble(
-                        ("▶ " if plie else "▼ ", _t(couleur)), en_ligne(m.group(2), f"bold {couleur}"),
-                        (" …" if plie else "", _t("$muted")),
-                    )
-                    for n, morceau in enumerate(texte.wrap(console, largeur)):
-                        lignes.append(Ligne(morceau if n == 0 else Text.assemble("  ", morceau), titre=index if n == 0 else -1, section=index))
-                    lignes.append(Ligne(Text(""), section=index))
-                    if plie:
-                        cache_niveau = niveau
                 i += 1
+                if cache_niveau is not None:
+                    continue
+                section = index
+                plie = index in self.plies
+                role = _couleur_titre(niveau)
+                # ▼ jusqu'au titre 3, › au-delà ; le titre 1 en capitales (Aether)
+                marque = "▶ " if plie else ("▼ " if niveau <= 3 else "› ")
+                titre = m.group(2).upper() if niveau == 1 else m.group(2)
+                texte = Text.assemble((marque, _t(role)), en_ligne(titre, f"bold {role}"), (" …" if plie else "", _t("$muted")))
+                for n, morceau in enumerate(texte.wrap(console, largeur)):
+                    lignes.append(Ligne(morceau if n == 0 else Text.assemble("  ", morceau), titre=index if n == 0 else -1, section=index))
+                if plie:
+                    cache_niveau = niveau
                 continue
             if cache_niveau is not None:
                 i += 1
                 continue
             if not ligne.strip():
-                blanc()
+                ajoute(Text(""))
                 i += 1
                 continue
             if _CLOTURE.match(ligne):
-                code = []
+                # bloc de code : un aplat plein, de la même largeur sur toutes ses lignes (20/12, Divin : pas les
+                # ─── ni la barre │ d'Aether, et l'aplat posé sous le texte seulement donnait un bloc en escalier)
+                fond = _t("$text on $element")
                 i += 1
+                code = []
                 while i < len(brut) and not _CLOTURE.match(brut[i]):
-                    code.append(brut[i])
+                    code.append(brut[i].replace("\t", "    "))
                     i += 1
                 i += 1
-                fond = _t("$text on $element")
                 for c in code or [""]:
-                    c = c.replace("\t", "    ")
                     ajoute(Text(" " + c[:largeur - 2].ljust(largeur - 1), style=fond))
-                blanc()
                 continue
             if _TRAIT.match(ligne):
-                blanc()
-                ajoute(Text("─" * largeur, style=_t("$border")))
-                blanc()
+                ajoute(Text("─" * largeur, style=_t("$muted")))
                 i += 1
                 continue
             if ligne.lstrip().startswith("|"):
@@ -216,50 +215,31 @@ class Lecture(ScrollView, can_focus=True):
                     table.append(brut[i].strip().strip("|"))
                     i += 1
                 self._table(table, largeur, ajoute)
-                blanc()
                 continue
             if ligne.lstrip().startswith(">"):
-                bloc = []
-                while i < len(brut) and brut[i].lstrip().startswith(">"):
-                    bloc.append(re.sub(r"^\s*>\s?", "", brut[i]))
-                    i += 1
-                barre = Text("┃ ", style=_t("$accent"))
-                for morceau in bloc:
-                    morceau = re.sub(r"^\[!(\w+)\][+-]?\s*", lambda c: c.group(1).upper() + " — ", morceau)
-                    if morceau.strip():
-                        enveloppe(en_ligne(morceau), largeur - 2, barre, barre)
-                    else:
-                        ajoute(barre.copy())
-                blanc()
+                # citation : ┃ et texte en gris italique ; la suite d'une ligne coupée en retrait, sans barre
+                morceau = re.sub(r"^\s*>\s?", "", ligne)
+                morceau = re.sub(r"^\[!(\w+)\][+-]?\s*", lambda c: c.group(1).upper() + " — ", morceau)
+                barre = Text("┃ ", style=_t("$muted"))
+                enveloppe(en_ligne(morceau, "italic $muted"), largeur - 2, barre, Text("  "))
+                i += 1
                 continue
             p = _PUCE.match(ligne)
             if p:
-                decalage = len(p.group(1).replace("\t", "    ")) // 2
+                decalage = Text(" " * len(p.group(1).replace("\t", "    ")))
                 if p.group(3):
-                    coche = p.group(3).strip()[1] in "xX"
-                    marque = Text("☑ " if coche else "☐ ", style=_t("$success" if coche else "$muted"))
+                    # case à cocher : [ ] / [x] en rose (secondary), le libellé en texte
+                    marque = Text(p.group(3).strip()[:3] + " ", style=_t("$secondary"))
                 elif p.group(2)[0].isdigit():
-                    marque = Text(p.group(2) + " ", style=_t("$primary"))
+                    marque = Text(p.group(2) + " ")             # numéro de liste : couleur du texte
                 else:
-                    marque = Text("• ", style=_t("$primary"))
-                tete = Text.assemble("  " * decalage, marque)
-                corps = p.group(4)
+                    marque = Text("• ", style=_t("$secondary"))
+                tete = Text.assemble(decalage, marque)
+                enveloppe(en_ligne(p.group(4)), largeur - len(tete.plain), tete, Text(" " * len(tete.plain)))
                 i += 1
-                # suite de l'élément sur les lignes suivantes (texte en retrait, sans puce)
-                while i < len(brut) and brut[i].strip() and not _PUCE.match(brut[i]) and brut[i].startswith((" ", "\t")) \
-                        and not _TITRE.match(brut[i].strip()):
-                    corps += " " + brut[i].strip()
-                    i += 1
-                enveloppe(en_ligne(corps), largeur - len(tete.plain), tete, Text(" " * len(tete.plain)))
                 continue
-            paragraphe = [ligne.strip()]
+            enveloppe(en_ligne(ligne.strip()), largeur)
             i += 1
-            while i < len(brut) and brut[i].strip() and not any(
-                r.match(brut[i]) for r in (_TITRE, _TRAIT, _PUCE, _CLOTURE)
-            ) and not brut[i].lstrip().startswith(("|", ">")):
-                paragraphe.append(brut[i].strip())
-                i += 1
-            enveloppe(en_ligne(" ".join(paragraphe)), largeur)
         while lignes and not lignes[-1].texte.plain.strip():
             lignes.pop()
         self.lignes, self.titres = lignes, titres
@@ -271,29 +251,35 @@ class Lecture(ScrollView, can_focus=True):
         self.screen.etat()
 
     def _table(self, table: list[str], largeur: int, ajoute) -> None:
+        """Tableau d'Aether : │ sur les deux bords, une espace de chaque côté des cellules, │──┼──│ sous l'en-tête,
+        en-têtes en gras couleur accent, bordures en muted."""
         rangs = [[c.strip() for c in rang.split("|")] for rang in table]
-        separateur = [n for n, r in enumerate(rangs) if all(re.fullmatch(r":?-{2,}:?", c) for c in r if c)]
+        separateur = [n for n, r in enumerate(rangs) if r and all(re.fullmatch(r":?-{2,}:?", c) for c in r if c)]
         rangs_texte = [r for n, r in enumerate(rangs) if n not in separateur]
         if not rangs_texte:
             return
+        entete = bool(separateur) and separateur[0] == 1
         colonnes = max(len(r) for r in rangs_texte)
-        cellules = [[en_ligne(r[c]) if c < len(r) else Text("") for c in range(colonnes)] for r in rangs_texte]
+        cellules = []
+        for n, r in enumerate(rangs_texte):
+            style = "bold $accent" if entete and n == 0 else "$text"
+            cellules.append([en_ligne(r[c], style) if c < len(r) else Text("") for c in range(colonnes)])
         largeurs = [max(len(rang[c].plain) for rang in cellules) for c in range(colonnes)]
         # trop large : on rogne les colonnes les plus larges jusqu'à ce que ça tienne
         while sum(largeurs) + 3 * colonnes + 1 > largeur and max(largeurs) > 6:
             largeurs[largeurs.index(max(largeurs))] -= 1
-        bord = _t("$border")
+        bord = _t("$muted")
         for n, rang in enumerate(cellules):
-            ligne = Text("│ ", style=bord)
+            ligne = Text("│", style=bord)
             for c, cellule in enumerate(rang):
                 cellule = cellule.copy()
                 cellule.truncate(largeurs[c], overflow="ellipsis", pad=True)
-                if n == 0 and separateur:
-                    cellule.stylize("bold")
+                ligne.append(" ")
                 ligne.append_text(cellule)
-                ligne.append(" │ ", style=bord)
+                ligne.append(" ")
+                ligne.append("│", style=bord)
             ajoute(ligne)
-            if n == 0 and separateur:
+            if n == 0 and entete:
                 ajoute(Text("│" + "┼".join("─" * (w + 2) for w in largeurs) + "│", style=bord))
 
     # ── dessin ─────────────────────────────────────────────────────────────────────────────────
@@ -309,12 +295,12 @@ class Lecture(ScrollView, can_focus=True):
         haut = max(0, (hauteur - len(titres)) // 2)
         actuel = self.lignes[self.curseur].section if self.lignes else -1
         carte = {}
-        for rang, (index, (niveau, _)) in enumerate(titres):
-            longueur = max(1, 4 - niveau)
+        for rang, (index, _) in enumerate(titres):
+            # Aether : ━━━ pour la section du curseur, ── pour toutes les autres, quel que soit le niveau
             if index == actuel:
-                carte[haut + rang] = Text(" " + "━" * (longueur + 1), style=_t("$primary"))
+                carte[haut + rang] = Text(" ━━━", style=_t("$primary"))
             else:
-                carte[haut + rang] = Text(" " * (5 - longueur - 2) + " " + "─" * longueur, style=_t("$muted"))
+                carte[haut + rang] = Text(" ──", style=_t("$muted"))
         return carte
 
     def render_line(self, y: int) -> Strip:
@@ -328,16 +314,17 @@ class Lecture(ScrollView, can_focus=True):
         ligne = Text(style=_t("$text on $bg"), end="")
         marge = self._carte_cache[1].get(y, Text(""))
         marge = marge.copy()
-        marge.truncate(MARGE - 2, pad=True)
+        marge.truncate(MARGE, pad=True)
         ligne.append_text(marge)
-        ligne.append(" " * (self._retrait - MARGE + 2))
         if index < len(self.lignes):
             contenu = self.lignes[index].texte.copy()
             if index == self.curseur:
-                ligne.right_crop(2)
-                ligne.append("▶ ", style=_t("bold $primary"))
-                contenu.truncate(self._largeur_col, pad=True)
-                contenu.stylize(_t("on $element"))
+                # ligne du curseur d'Aether : ▶ orange (warning), aplat border du ▶ jusqu'au bord
+                contenu = Text.assemble(("▶ ", _t("$warning")), contenu)
+                contenu.truncate(largeur - MARGE, pad=True)
+                contenu.stylize(_t("on $border"))
+            else:
+                contenu = Text.assemble("  ", contenu)
             ligne.append_text(contenu)
         ligne.truncate(largeur, pad=True)
         segments = list(ligne.render(self.app.console))
@@ -401,7 +388,7 @@ class LecteurScreen(Screen):
 
     DEFAULT_CSS = """
     LecteurScreen { background: $lb-bg; }
-    #lecteur-etat { height: 1; background: $lb-panel; }
+    #lecteur-etat { height: 1; background: $lb-bg; }
     """
 
     def __init__(self, store, chemin: Path, module=None, chapitre=None) -> None:
@@ -411,7 +398,7 @@ class LecteurScreen(Screen):
             self.source = self.chemin.read_text(encoding="utf-8")
         except OSError as erreur:
             self.source = f"# Cours illisible\n\n{erreur}"
-        self.mots = len(re.findall(r"\w+", "\n".join(_sans_commentaires(self.source))))
+        self.mots = len(re.findall(r"\w+", "\n".join(_sans_entete(self.source))))
 
     def compose(self) -> ComposeResult:
         yield Lecture(self.source, id="lecture")
@@ -428,17 +415,16 @@ class LecteurScreen(Screen):
         except Exception:
             return
         nom = re.sub(r"^\(\w\)\s*", "", self.chemin.stem)
+        # barre d'état d'Aether : tout en muted sur le fond, sauf le badge du mode (gras, fond sur aplat muted)
         gauche = Text.assemble(
-            (" logbook ", _t("bold $primary on $panel")), (" LECTURE ", _t("bold $bg on $primary")),
-            ("  " + nom, _t("$text-soft on $panel")),
+            (" logbook  ", _t("$muted on $bg")), (" LECTURE ", _t("bold $bg on $muted")),
+            ("  " + nom, _t("$muted on $bg")),
         )
         droite = Text.assemble(
-            (f"{self.mots} mots  {lecture.pourcentage()}%  ", _t("$muted on $panel")),
-            ("Entrée", _t("bold $text on $panel")), (" plier  ", _t("$muted on $panel")),
-            ("q", _t("bold $text on $panel")), (" questionnaire ", _t("$muted on $panel")),
+            (f"{self.mots} mots  {lecture.pourcentage()}%  Entrée plier  q questionnaire ", _t("$muted on $bg")),
         )
         place = max(1, barre.size.width - len(gauche.plain) - len(droite.plain))
-        barre.update(Text.assemble(gauche, (" " * place, _t("on $panel")), droite))
+        barre.update(Text.assemble(gauche, (" " * place, _t("on $bg")), droite))
 
     def action_quitter(self) -> None:
         from . import cours
