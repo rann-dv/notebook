@@ -1328,7 +1328,7 @@ class LecteurScreen(Screen):
             if r["texte"] and not r["resultats"]:
                 gauche.append("  aucun résultat", style=_t("$warning on $bg"))
         aide = {
-            "lecture": "Entrée plier  e éditer  i insérer  q questionnaire",
+            "lecture": "Entrée plier  q questionnaire",
             "edition": "i insérer  dd  u annuler  Échap lecture  Ctrl+S",
             "insertion": "Échap édition  Ctrl+S enregistrer",
         }[lecture.mode]
