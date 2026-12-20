@@ -28,6 +28,7 @@ from textual.screen import ModalScreen, Screen
 from textual.scroll_view import ScrollView
 from textual.strip import Strip
 from textual.widgets import Static
+from textual.widget import Widget
 
 from .themes import couleur as _t
 
@@ -1146,6 +1147,82 @@ class ConfirmeModifs(ModalScreen[str | None]):
         self.dismiss(choix or None)
 
 
+class Onglets(Widget):
+    """La barre d'onglets façon bufferline de NeoVim (20/12, Divin : « une bufferline visible comme dans nvim »),
+    relevée sur la sienne (Tokyo Night) et rapportée au thème : le fond de la barre et des onglets en retrait un ton
+    plus sombre que la page, l'onglet du cours ouvert sur le fond de la page, nom en gras italique ; les autres en
+    muted ; icône du cours en texte, croix  pour fermer (● s'il y a des modifications non enregistrées). Clic :
+    ouvre ; clic sur la croix : ferme. Si les onglets débordent, la barre défile pour garder l'onglet ouvert visible."""
+
+    ICONE, CROIX, MODIFIE = "\U000f0354", "\uea76", "●"
+
+    def _fonds(self) -> tuple[str, str]:
+        from textual.color import Color
+
+        from .themes import current
+
+        page = Color.parse(current().bg)
+        return page.hex, page.blend(Color(0, 0, 0), 0.27).hex
+
+    def _segments(self) -> list[tuple[Path, Text, int]]:
+        """(cours, texte de l'onglet, colonne de la croix dans l'onglet)."""
+        ecran = self.screen
+        page, retrait = self._fonds()
+        actif = ecran.chemin.resolve()
+        modifie = ecran.query_one(Lecture).modifie
+        segments = []
+        for chemin in ecran.tampons():
+            ouvert = chemin.resolve() == actif
+            fond = f"on {page}" if ouvert else f"on {retrait}"
+            onglet = Text(" ", style=fond)
+            onglet.append(self.ICONE + " ", style=_t("$text") + " " + fond)
+            onglet.append(chemin.stem, style=(_t("bold italic $text") if ouvert else _t("$muted")) + " " + fond)
+            onglet.append(" ", style=fond)
+            croix = len(onglet.plain)
+            onglet.append(self.MODIFIE if ouvert and modifie else self.CROIX,
+                          style=(_t("$warning") if ouvert and modifie else _t("$text" if ouvert else "$muted")) + " " + fond)
+            onglet.append("  ", style=fond)
+            segments.append((chemin, onglet, croix))
+        return segments
+
+    def _premier(self, segments) -> int:
+        """Premier onglet affiché : on décale tant que l'onglet ouvert dépasse à droite."""
+        rang = next((n for n, s in enumerate(segments) if s[0].resolve() == self.screen.chemin.resolve()), 0)
+        debut = 0
+        while debut < rang and 2 + sum(len(s[1].plain) for s in segments[debut:rang + 1]) > self.size.width:
+            debut += 1
+        return debut
+
+    def render_line(self, y: int) -> Strip:
+        from rich.style import Style
+        from textual.strip import Strip
+
+        _, retrait = self._fonds()
+        segments = self._segments()
+        ligne = Text("  ", style=f"on {retrait}")
+        debut = self._premier(segments)
+        if debut:
+            ligne = Text("‹ ", style=_t("$muted") + f" on {retrait}")
+        self._zones = []
+        for chemin, onglet, croix in segments[debut:]:
+            x = len(ligne.plain)
+            self._zones.append((x, x + len(onglet.plain), x + croix, chemin))
+            ligne.append_text(onglet)
+        ligne.truncate(self.size.width, pad=True)
+        ligne.stylize_before(f"on {retrait}")
+        return Strip(list(ligne.render(self.app.console)), self.size.width).apply_style(Style.parse(f"on {retrait}"))
+
+    def on_click(self, event) -> None:
+        for debut, fin, croix, chemin in getattr(self, "_zones", []):
+            if debut <= event.x < fin:
+                ecran = self.screen
+                if event.x == croix:
+                    ecran.ferme_onglet(chemin)
+                elif chemin.resolve() != ecran.chemin.resolve():
+                    ecran.apres_confirmation(lambda: ecran._bascule(chemin))
+                return
+
+
 class LecteurScreen(Screen):
     """Le cours en plein écran. q / Échap : on le quitte, et le questionnaire de fin de cours suit s'il y en a un."""
 
@@ -1158,6 +1235,10 @@ class LecteurScreen(Screen):
         Binding("alt+m", "vers_contenu", "Contenu", show=False),
         Binding("ctrl+left", "largeur_barre(-2)", "Barre latérale plus étroite", show=False),
         Binding("ctrl+right", "largeur_barre(2)", "Barre latérale plus large", show=False),
+        # Maj+J / Maj+M : onglet précédent / suivant, le Maj+H / Maj+L de LazyVim sur les touches de Divin (K et L
+        # majuscules sont déjà le titre précédent / suivant)
+        Binding("J,shift+j", "onglet(-1)", "Onglet précédent", show=False),
+        Binding("M,shift+m", "onglet(1)", "Onglet suivant", show=False),
         Binding("q,escape", "quitter", "Quitter → questionnaire"),
         Binding("Q,shift+q", "quitter_sans_quiz", "Quitter sans questionnaire", show=False),
     ]
@@ -1166,6 +1247,7 @@ class LecteurScreen(Screen):
     LecteurScreen { background: $lb-bg; }
     #lecteur-etat { height: 1; background: $lb-bg; }
     #lecteur-nom { height: 3; background: $lb-bg; }
+    #lecteur-onglets { height: 1; }
     """
 
     def __init__(self, store, chemin: Path, module=None, chapitre=None, ligne: int | None = None) -> None:
@@ -1190,6 +1272,7 @@ class LecteurScreen(Screen):
         with Horizontal(id="lecteur-corps"):
             yield Explorateur(racine, self.chemin, id="explorateur")
             with Vertical(id="lecteur-page"):
+                yield Onglets(id="lecteur-onglets")
                 yield Static(Text.assemble(
                     "\n" + " " * MARGE, ("▣ ", _t("$primary")), (self.chemin.stem, _t("bold $text")), "\n",
                 ), id="lecteur-nom")
@@ -1205,6 +1288,14 @@ class LecteurScreen(Screen):
         from .explorateur import etat
 
         explorateur.display = etat()["ouverte"]
+        tampons = self.tampons()
+        if not any(t.resolve() == self.chemin.resolve() for t in tampons):
+            # un nouveau cours s'ajoute juste après celui qu'on quitte, comme dans NeoVim
+            avant = getattr(self.app, "_tampon_actif", None)
+            rang = next((n + 1 for n, t in enumerate(tampons) if avant and t.resolve() == avant.resolve()),
+                        len(tampons))
+            tampons.insert(rang, self.chemin)
+        self.app._tampon_actif = self.chemin
         self.query_one(Lecture).focus()
 
     # Espace e / f / s / « / » : comme <leader>e, <leader>ff, <leader>sg de LazyVim (20/12, Divin : « des trucs comme
@@ -1274,6 +1365,7 @@ class LecteurScreen(Screen):
         try:
             barre = self.query_one("#lecteur-etat", Static)
             lecture = self.query_one(Lecture)
+            self.query_one(Onglets).refresh()        # le ● d'un cours modifié
         except Exception:
             return
         # barre d'état d'Aether : tout en muted sur le fond, sauf le badge du mode (gras, fond sur aplat muted)
@@ -1306,6 +1398,14 @@ class LecteurScreen(Screen):
     # Espace u : réglages d'affichage du lecteur, dans le menu which-key comme partout dans logbook (20/12, Divin :
     # « dans tous les cas il y aura Espace »)
     LEADER_GROUPS = {
+        # Espace b : les onglets, comme <leader>bd / <leader>bo de LazyVim
+        "b": (
+            "Onglets",
+            (
+                ("d", "ferme_onglet", "Fermer cet onglet"),
+                ("o", "ferme_autres", "Fermer les autres onglets"),
+            ),
+        ),
         "u": (
             "Interface",
             (
@@ -1394,13 +1494,69 @@ class LecteurScreen(Screen):
                 lecture._place(max((n for n, l in enumerate(lecture.lignes) if 0 <= l.source <= cible), default=0))
             return
 
-        def ouvre() -> None:
-            from . import cours
+        self.apres_confirmation(lambda: self._bascule(Path(chemin), ligne))
 
-            module, chapitre = cours.rattache(self.store, Path(chemin))
-            self.app.switch_screen(LecteurScreen(self.store, Path(chemin), module, chapitre, ligne))
+    # ── les onglets (bufferline) ──────────────────────────────────────────────────────────────
+    def tampons(self) -> list[Path]:
+        """Les cours ouverts dans la session, dans l'ordre des onglets ; partagés par tous les lecteurs (l'app)."""
+        if not hasattr(self.app, "_tampons"):
+            self.app._tampons, self.app._tampons_pos = [], {}
+        return self.app._tampons
 
-        self.apres_confirmation(ouvre)
+    def _memorise(self) -> None:
+        """Retient la ligne du curseur (dans le fichier) : on retrouve le cours là où on l'a laissé."""
+        lecture = self.query_one(Lecture)
+        if lecture.lignes:
+            source = lecture.lignes[min(lecture.curseur, len(lecture.lignes) - 1)].source
+            if source >= 0:
+                self.tampons()
+                self.app._tampons_pos[self.chemin.resolve()] = source + len(self.source.splitlines()) - len(lecture.brut)
+
+    def _bascule(self, chemin: Path, ligne: int | None = None) -> None:
+        from . import cours
+
+        self._memorise()
+        if ligne is None:
+            ligne = getattr(self.app, "_tampons_pos", {}).get(chemin.resolve())
+        module, chapitre = cours.rattache(self.store, chemin)
+        nouveau = LecteurScreen(self.store, chemin, module, chapitre, ligne)
+        self.app.switch_screen(nouveau)
+
+    def _rang(self) -> int:
+        return next((n for n, t in enumerate(self.tampons()) if t.resolve() == self.chemin.resolve()), 0)
+
+    def action_onglet(self, pas: int) -> None:
+        tampons = self.tampons()
+        if len(tampons) > 1:
+            cible = tampons[(self._rang() + pas) % len(tampons)]
+            self.apres_confirmation(lambda: self._bascule(cible))
+
+    def ferme_onglet(self, chemin: Path) -> None:
+        tampons = self.tampons()
+        rang = next((n for n, t in enumerate(tampons) if t.resolve() == chemin.resolve()), None)
+        if rang is None:
+            return
+        if chemin.resolve() != self.chemin.resolve():
+            del tampons[rang]
+            self.query_one(Onglets).refresh()
+            return
+
+        def ferme() -> None:
+            del tampons[rang]
+            if tampons:
+                # comme NeoVim : on passe à l'onglet voisin (celui de gauche s'il n'y en a plus à droite)
+                self._bascule(tampons[min(rang, len(tampons) - 1)])
+            else:
+                self.app.pop_screen()
+
+        self.apres_confirmation(ferme)
+
+    def action_ferme_onglet(self) -> None:
+        self.ferme_onglet(self.chemin)
+
+    def action_ferme_autres(self) -> None:
+        self.tampons()[:] = [self.chemin]
+        self.query_one(Onglets).refresh()
 
     def action_quitter(self) -> None:
         self.apres_confirmation(self._quitte)
