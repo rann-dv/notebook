@@ -421,7 +421,8 @@ class Lecture(ScrollView, can_focus=True):
             if index == self.curseur:
                 # ligne du curseur d'Aether : ▶ orange (warning), aplat border du ▶ jusqu'au bord
                 contenu = Text.assemble(("▶ ", _t("$warning")), contenu)
-                contenu.truncate(largeur - MARGE, pad=True)
+                # l'aplat s'arrête à la marge droite, comme le texte (20/12, Divin), pas au bord de la fenêtre
+                contenu.truncate(largeur - MARGE - RETRAIT, pad=True)
                 contenu.stylize(_t("on $border"))
             else:
                 contenu = Text.assemble("  ", contenu)
