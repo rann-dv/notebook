@@ -28,6 +28,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, fields
+from functools import lru_cache
 from pathlib import Path
 
 from textual.theme import Theme
@@ -75,7 +76,8 @@ class Palette:
         # que texte / atténué, logbook a besoin d'un palier entre les deux.
         values["text-soft"] = _mix(self.muted, self.text, 0.62)
         # Fond d'une rangée sélectionnée : un cran au-dessus d'« element ».
-        values["selection"] = self.selection or self.border
+        # Assombri (éclairci en thème clair) jusqu'à rester lisible : voir _selection_lisible.
+        values["selection"] = _selection_lisible(self.selection or self.border, self.bg, self.muted)
         # Voile derrière une fenêtre modale.
         values["veil"] = _mix(self.bg, "#000000", 0.4)
         return values
@@ -85,6 +87,31 @@ def _mix(first: str, second: str, amount: float) -> str:
     a = [int(first[i : i + 2], 16) for i in (1, 3, 5)]
     b = [int(second[i : i + 2], 16) for i in (1, 3, 5)]
     return "#" + "".join(f"{round(x + (y - x) * amount):02x}" for x, y in zip(a, b))
+
+
+def _contraste(first: str, second: str) -> float:
+    """Rapport de contraste WCAG (1 = invisible, 21 = noir sur blanc)."""
+    def luminance(couleur: str) -> float:
+        canaux = [int(couleur[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+        r, g, b = (c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in canaux)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    a, b = luminance(first), luminance(second)
+    return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+
+
+@lru_cache(maxsize=None)
+def _selection_lisible(selection: str, bg: str, muted: str) -> str:
+    """La ligne du curseur, rapprochée du fond jusqu'à ce que le texte atténué y garde les trois quarts de son contraste
+    (21/12, Divin : « toujours trop claire par rapport au texte »). Mesuré avant : 3,0 au lieu de 5,2 avec Tokyo Night,
+    moins de 2 avec Catppuccin, Gruvbox, Dracula et Rosé Pine. Vaut pour tous les thèmes, présents et à venir."""
+    vise = 0.75 * _contraste(muted, bg)
+    couleur = selection
+    for pas in range(1, 20):
+        if _contraste(muted, couleur) >= vise:
+            break
+        couleur = _mix(selection, bg, pas * 0.05)
+    return couleur
 
 
 # Les quatre premiers : valeurs exactes de Myx (theme.rs). Les autres sont les
