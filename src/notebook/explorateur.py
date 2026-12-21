@@ -37,8 +37,10 @@ class Saisie(ModalScreen[str | None]):
 
     BINDINGS = [Binding("escape", "annule", "Annuler", show=False)]
 
-    def __init__(self, titre: str, consigne: str, texte: str = "", confirmation: bool = False) -> None:
+    def __init__(self, titre: str, consigne: str, texte: str = "", confirmation: bool = False,
+                 libre: bool = False) -> None:
         super().__init__()
+        self.libre = libre          # texte libre (tâche, lien) : / et \\ permis, interdits dans un nom de fichier
         self.titre, self.consigne, self.texte, self.confirmation = titre, consigne, texte, confirmation
 
     def compose(self) -> ComposeResult:
@@ -65,7 +67,9 @@ class Saisie(ModalScreen[str | None]):
             milieu = [centre(self.consigne, "bold $warning"), Text("")]
             touches = "o: Confirmer  |  Échap: Annuler"
         else:
-            champ = Text("   " + self.texte, style=_t("$text"))
+            # plus long que le panneau : on en voit la fin, là où l'on tape
+            visible = self.texte if len(self.texte) <= 43 else "…" + self.texte[-42:]
+            champ = Text("   " + visible, style=_t("$text"))
             champ.append("█", style=_t("$primary"))
             milieu = [Text("   " + self.consigne, style=_t("$text")), champ]
             touches = "Entrée: Valider  |  Échap: Annuler"
@@ -88,8 +92,15 @@ class Saisie(ModalScreen[str | None]):
             self.dismiss(self.texte.strip() or None)
         elif touche == "backspace":
             self.texte = self.texte[:-1]
-        elif car is not None and car not in "/\\":
+        elif car is not None and (self.libre or car not in "/\\"):
             self.texte += car
+        self._dessine()
+
+    def on_paste(self, event) -> None:
+        # un lien se colle plus souvent qu'il ne se tape
+        event.stop()
+        colle = " ".join(event.text.split())
+        self.texte += colle if self.libre else colle.replace("/", "").replace("\\", "")
         self._dessine()
 
     def action_annule(self) -> None:
