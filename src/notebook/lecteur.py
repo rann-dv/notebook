@@ -1142,36 +1142,54 @@ class ConfirmeModifs(ModalScreen[str | None]):
 
 
 class Onglets(Widget):
-    """L'en-tête du lecteur : une ligne vide, « ▣ nom » du cours ouvert, une ligne vide, comme Aether ; et, à droite du nom,
-    ceux des autres cours ouverts (25/12, Divin : la barre façon NeoVim « met 2 fois le nom du fichier au lieu de simplement
-    mettre à droite du nom qui existe déjà le nom des autres fichiers »).
+    """L'en-tête du lecteur : une ligne vide, les cours ouverts côte à côte, une ligne vide, comme l'en-tête d'Aether.
 
-    Le cours ouvert garde toujours la même place ; les autres suivent dans l'ordre où Maj+M les ouvre, donc le premier à
-    droite est le prochain. Clic sur un nom : l'ouvre. Pas la place pour tous : « +N » au bout."""
+    25/12, Divin : pas de barre façon NeoVim (« ça met 2 fois le nom du fichier »), et pas de noms qui tournent non plus
+    (« simplement il devrait s'illuminer à leur position au lieu de tourner ») : chacun garde sa place, dans l'ordre
+    d'ouverture ; celui qu'on lit s'allume (▣, gras), les autres restent en retrait. Le ▣ a sa place réservée devant
+    chaque nom, sinon les suivants glisseraient de deux colonnes à chaque changement. Clic sur un nom : l'ouvre.
+    Pas la place pour tous : on montre la fenêtre qui contient le cours ouvert, « ‹2 » et « 3› » comptent le reste."""
 
-    ECART = 4
+    ECART = 2
     autres_visibles = True          # Espace u o
 
     def _ligne(self) -> Text:
         ecran = self.screen
-        ligne = Text.assemble(" " * MARGE, ("▣ ", _t("$primary")), (ecran.chemin.stem, _t("bold $text")))
-        if ecran.query_one(Lecture).modifie:
-            ligne.append(" ●", style=_t("$warning"))
-        self._zones = []
-        if not self.autres_visibles:
-            return ligne
         tampons, rang = ecran.tampons(), ecran._rang()
-        autres = [t for t in tampons[rang + 1:] + tampons[:rang] if t.resolve() != ecran.chemin.resolve()]
-        for n, chemin in enumerate(autres):
-            # la place du « +N » est gardée tant qu'il reste des noms après celui-ci
-            reste = 0 if n == len(autres) - 1 else self.ECART + len(f"+{len(autres)}")
-            if ligne.cell_len + self.ECART + cell_len(chemin.stem) + reste > self.size.width - MARGE:
-                ligne.append(" " * self.ECART + f"+{len(autres) - n}", style=_t("$muted"))
-                break
-            ligne.append(" " * self.ECART)
-            debut = ligne.cell_len
-            ligne.append(chemin.stem, style=_t("$muted"))
-            self._zones.append((debut, ligne.cell_len, chemin))
+        if not self.autres_visibles or not tampons:
+            tampons, rang = [ecran.chemin], 0
+        modifie = ecran.query_one(Lecture).modifie
+        larges = [2 + cell_len(t.stem) + (2 if n == rang and modifie else 0) for n, t in enumerate(tampons)]
+        place = self.size.width - 2 * MARGE - 8          # 8 : les deux compteurs
+
+        def tient(a: int, b: int) -> bool:
+            return sum(larges[a:b]) + self.ECART * (b - a - 1) <= place
+
+        # la fenêtre part du premier cours et n'avance que si celui qu'on lit n'y tient pas : rien ne bouge sans raison
+        debut = 0
+        while debut < rang and not tient(debut, rang + 1):
+            debut += 1
+        fin = rang + 1
+        while fin < len(tampons) and tient(debut, fin + 1):
+            fin += 1
+        ligne = Text(" " * MARGE)
+        if debut:
+            ligne = Text.assemble((f"‹{debut}".rjust(MARGE - 1) + " ", _t("$muted")))
+        self._zones = []
+        for n in range(debut, fin):
+            if n > debut:
+                ligne.append(" " * self.ECART)
+            x = ligne.cell_len
+            if n == rang:
+                ligne.append("▣ ", style=_t("$primary"))
+                ligne.append(tampons[n].stem, style=_t("bold $text"))
+                if modifie:
+                    ligne.append(" ●", style=_t("$warning"))
+            else:
+                ligne.append("  " + tampons[n].stem, style=_t("$muted"))
+                self._zones.append((x, ligne.cell_len, tampons[n]))
+        if fin < len(tampons):
+            ligne.append(" " * self.ECART + f"{len(tampons) - fin}›", style=_t("$muted"))
         return ligne
 
     def render(self) -> Text:
@@ -1241,12 +1259,8 @@ class LecteurScreen(Screen):
         self.query_one(Onglets).autres_visibles = getattr(self.app, "module_panels", {}).get("reader_autres", True)
         tampons = self.tampons()
         if not any(t.resolve() == self.chemin.resolve() for t in tampons):
-            # un nouveau cours s'ajoute juste après celui qu'on quitte, comme dans NeoVim
-            avant = getattr(self.app, "_tampon_actif", None)
-            rang = next((n + 1 for n, t in enumerate(tampons) if avant and t.resolve() == avant.resolve()),
-                        len(tampons))
-            tampons.insert(rang, self.chemin)
-        self.app._tampon_actif = self.chemin
+            # au bout, pas à côté de celui qu'on quitte : les noms déjà là ne bougent pas (25/12)
+            tampons.append(self.chemin)
         self.query_one(Lecture).focus()
 
     # Espace e / f / s / « / » : comme <leader>e, <leader>ff, <leader>sg de LazyVim (20/12, Divin : « des trucs comme
