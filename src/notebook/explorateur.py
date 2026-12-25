@@ -112,6 +112,15 @@ class Explorateur(ModalScreen[Path | None]):
 
     BINDINGS = [Binding("escape", "ferme", "Fermer", show=False), Binding("alt+m", "ferme", "Fermer", show=False)]
 
+    TITRE = "Explorateur"
+    TOUCHES = "  m ouvrir · j remonter · n cours · N dossier · r renommer · d supprimer"
+    MOTS = {"aucun": "aucun cours", "ouvert": "le cours ouvert", "nouveau": "Nouveau cours", "nom": "Nom du cours :",
+            "renommer": "Renommer le cours",
+            "occupe": "C'est le cours ouvert : ouvre-en un autre avant de le supprimer."}
+
+    def _apercu_dossier(self, dossier: Path) -> list[Path]:
+        return self._enfants(dossier)
+
     def __init__(self, racine: Path, actuel: Path | None = None) -> None:
         super().__init__()
         self.racine = Path(racine)
@@ -235,8 +244,8 @@ class Explorateur(ModalScreen[Path | None]):
             t.stylize_before(fond)
             return t
 
-        lignes = [ligne(), ligne(("  ", fond), ("Explorateur", _t("bold $primary on $bg")),
-                                 (" " * max(1, largeur - 13 - 5), fond), ("esc", muted)), ligne()]
+        lignes = [ligne(), ligne(("  ", fond), (self.TITRE, _t("bold $primary on $bg")),
+                                 (" " * max(1, largeur - len(self.TITRE) - 2 - 5), fond), ("esc", muted)), ligne()]
         # une seule ligne vide sous le titre (deux laissaient un trou, Divin 20/12)
         # le fil d'Ariane, à la place des onglets de la recherche
         parties = [self.racine.name] + list(self.dossier.relative_to(self.racine).parts)
@@ -276,18 +285,18 @@ class Explorateur(ModalScreen[Path | None]):
 
         centre = [self._entree(p, c, k == n, True, self.filtre) for k, p in enumerate(liste)][self.haut:self.haut + zone]
         if not liste:
-            centre = [Text("  aucun cours" if not self.filtre else "  aucun résultat", style=_t("italic $muted"))]
+            centre = [Text("  " + self.MOTS["aucun"] if not self.filtre else "  aucun résultat", style=_t("italic $muted"))]
 
         apercu: list[Text] = []
         choisi = self._choisi()
         if choisi is not None and choisi.is_dir():
-            enfants = self._enfants(choisi)
+            enfants = self._apercu_dossier(choisi)
             apercu = [self._entree(p, a, False, False) for p in enfants[:zone]] or [
                 Text("  dossier vide", style=_t("italic $muted"))]
         elif choisi is not None:
             apercu = [Text.assemble(" ", (choisi.stem, _t("bold $primary")))]
             if self.actuel is not None and choisi == self.actuel:
-                apercu.append(Text(" le cours ouvert", style=_t("italic $accent")))
+                apercu.append(Text(" " + self.MOTS["ouvert"], style=_t("italic $accent")))
             apercu.append(Text(""))
             couleurs = {1: "$primary", 2: "$accent", 3: "$info", 4: "$muted"}
             for niveau, titre in self._plan(choisi):
@@ -309,7 +318,7 @@ class Explorateur(ModalScreen[Path | None]):
                 t.truncate(w, pad=True)
                 colonnes.append(t)
             lignes.append(ligne(("  ", fond), colonnes[0], ("│", muted), colonnes[1], ("│", muted), colonnes[2]))
-        touches = "  m ouvrir · j remonter · n cours · N dossier · r renommer · d supprimer"
+        touches = self.TOUCHES
         compte = f"{n + 1}/{len(liste)}" if liste else "0/0"
         lignes.append(ligne((touches[:largeur - len(compte) - 4], _t("italic $muted on $bg")),
                             (" " * max(1, largeur - len(touches) - len(compte) - 2), fond), (compte, muted)))
@@ -344,7 +353,7 @@ class Explorateur(ModalScreen[Path | None]):
             else:
                 self.dismiss(nouveau)          # un nouveau cours s'ouvre tout de suite, comme dans Aether
 
-        titre, consigne = ("Nouveau dossier", "Nom du dossier :") if est_dossier else ("Nouveau cours", "Nom du cours :")
+        titre, consigne = ("Nouveau dossier", "Nom du dossier :") if est_dossier else (self.MOTS["nouveau"], self.MOTS["nom"])
         self.app.push_screen(Saisie(titre, consigne), cree)
 
     def _renomme(self, chemin: Path) -> None:
@@ -373,12 +382,12 @@ class Explorateur(ModalScreen[Path | None]):
                 return
             self._dessine()
 
-        titre = "Renommer le dossier" if dossier else "Renommer le cours"
+        titre = "Renommer le dossier" if dossier else self.MOTS["renommer"]
         self.app.push_screen(Saisie(titre, "Nouveau nom :", self._nom(chemin)), renomme)
 
     def _supprime(self, chemin: Path) -> None:
         if self.actuel and (self.actuel == chemin or chemin in self.actuel.parents):
-            self.app.notify("C'est le cours ouvert : ouvre-en un autre avant de le supprimer.", severity="warning",
+            self.app.notify(self.MOTS["occupe"], severity="warning",
                             timeout=4)
             return
 

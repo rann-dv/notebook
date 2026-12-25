@@ -14,6 +14,7 @@ résultat de Contenu porte aussi le nom de son cours (muted), avant le numéro d
 
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -28,12 +29,39 @@ from .themes import couleur as _t
 LIMITE = 400          # résultats de contenu gardés : au-delà, la liste ne sert plus à rien
 
 
+# Notebook ouvre n'importe quel dossier, le dossier personnel compris : on ne descend ni dans les dossiers cachés ni dans
+# ceux des paquets, et on s'arrête à une taille que la machine (7,5 Go) porte sans peine.
+IGNORES = {"node_modules", "__pycache__", "site-packages", "target", "venv"}
+MAX_FICHIERS, MAX_OCTETS = 5000, 40_000_000
+
+
+def fichiers_md(racine: Path) -> tuple[list[Path], bool]:
+    """(les .md sous `racine`, triés ; True si la limite a coupé la liste)."""
+    trouves, octets = [], 0
+    for dossier, sous, noms in os.walk(racine):
+        sous[:] = sorted(d for d in sous if not d.startswith(".") and d not in IGNORES)
+        for nom in sorted(noms):
+            if not nom.endswith(".md") or nom.startswith("."):
+                continue
+            chemin = Path(dossier) / nom
+            try:
+                octets += chemin.stat().st_size
+            except OSError:
+                continue
+            if len(trouves) >= MAX_FICHIERS or octets > MAX_OCTETS:
+                return sorted(trouves), True
+            trouves.append(chemin)
+    return sorted(trouves), False
+
+
 class RechercheScreen(ModalScreen[tuple[Path, int] | None]):
     """Rend (fichier, ligne à 0) du résultat choisi, ou None."""
 
     BINDINGS = [
         Binding("escape", "ferme", "Fermer", show=False),
     ]
+
+    MOTS = {"invite": "Chercher un cours...", "taper": "Taper pour chercher un cours...", "aucun": "Aucun cours trouvé"}
 
     def __init__(self, racine: Path, onglet: str = "contenu") -> None:
         super().__init__()
@@ -44,9 +72,8 @@ class RechercheScreen(ModalScreen[tuple[Path, int] | None]):
         self.haut = 0
         # tout le texte des cours chargé une fois (1,2 Mo pour 160 cours) : la recherche suit alors chaque lettre
         self.fichiers: list[tuple[Path, list[str]]] = []
-        for chemin in sorted(self.racine.rglob("*.md")):
-            if any(part.startswith(".") for part in chemin.relative_to(self.racine).parts):
-                continue
+        chemins, self.tronque = fichiers_md(self.racine)
+        for chemin in chemins:
             try:
                 self.fichiers.append((chemin, chemin.read_text(encoding="utf-8", errors="replace").splitlines()))
             except OSError:
@@ -66,6 +93,9 @@ class RechercheScreen(ModalScreen[tuple[Path, int] | None]):
         self.styles.background = Color.parse(current().roles()["veil"]).with_alpha(0.6)
         self.styles.align = ("center", "middle")
         self.query_one("#recherche-panneau").styles.background = current().bg
+        if self.tronque:
+            self.app.notify(f"Dossier très grand : la recherche ne porte que sur {len(self.fichiers)} fichiers.",
+                            severity="warning", timeout=5)
         self._dessine()
 
     def on_resize(self, _event) -> None:
@@ -155,7 +185,7 @@ class RechercheScreen(ModalScreen[tuple[Path, int] | None]):
         if self.texte:
             lignes.append(ligne(("   ", fond), (self.texte, _t("$text on $bg")), ("█", primary)))
         else:
-            invite = "Chercher un cours..." if fichiers_ else "Chercher dans le contenu..."
+            invite = self.MOTS["invite"] if fichiers_ else "Chercher dans le contenu..."
             lignes.append(ligne(("   " + invite, muted)))
         lignes.append(ligne(("  ", fond), ("─" * (largeur - 4), muted)))
         zone = hauteur - len(lignes) - 2          # le compteur et une ligne vide en bas
@@ -165,7 +195,7 @@ class RechercheScreen(ModalScreen[tuple[Path, int] | None]):
             self.haut = self.choix - zone + 1
         if fichiers_:
             if not self.texte or not self.resultats:
-                vide = "Taper pour chercher un cours..." if not self.texte else "Aucun cours trouvé"
+                vide = self.MOTS["taper"] if not self.texte else self.MOTS["aucun"]
                 lignes.append(ligne(("   " + vide, muted)))
             for n in range(self.haut, min(len(self.resultats), self.haut + zone)) if self.texte else ():
                 lignes.append(ligne(("  ", fond), self._resultat(self.resultats[n], largeur - 6, n == self.choix)))

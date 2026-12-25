@@ -1232,14 +1232,19 @@ class LecteurScreen(Screen):
     #lecteur-nom { height: 3; background: $lb-bg; }
     """
 
+    NOM = "logbook"                      # la marque de la barre d'état ; Notebook (notebook.py) met la sienne
+    AIDE = "Entrée plier  q questionnaire"
+
     def __init__(self, store, chemin: Path, module=None, chapitre=None, ligne: int | None = None) -> None:
         super().__init__()
+        self.illisible = False
         self.ligne_depart = ligne        # ouvert depuis la recherche : le curseur va sur la ligne trouvée
         self.store, self.chemin, self.module, self.chapitre = store, Path(chemin), module, chapitre
         try:
             self.source = self.chemin.read_text(encoding="utf-8")
-        except OSError as erreur:
-            self.source = f"# Cours illisible\n\n{erreur}"
+        except (OSError, UnicodeDecodeError) as erreur:
+            self.source = f"# Fichier illisible\n\n{erreur}"
+            self.illisible = True        # ce message ne doit jamais être enregistré à la place du fichier
         self.mots = len(re.findall(r"\w+", "\n".join(_sans_entete(self.source))))
 
     def compose(self) -> ComposeResult:
@@ -1275,12 +1280,15 @@ class LecteurScreen(Screen):
     def focus_lecture(self) -> None:
         self.query_one(Lecture).focus()
 
+    def racine(self) -> Path:
+        """Le dossier que montrent l'explorateur et la recherche."""
+        return Path(getattr(self.store, "notes_root", None) or self.chemin.parent)
+
     def action_explorateur(self) -> None:
         """Espace e / Alt+J : l'explorateur flottant, posé sur le cours ouvert."""
         from .explorateur import Explorateur
 
-        racine = getattr(self.store, "notes_root", None) or self.chemin.parent
-        self.app.push_screen(Explorateur(Path(racine), self.chemin),
+        self.app.push_screen(Explorateur(self.racine(), self.chemin),
                              lambda chemin: self._ouvre_resultat((chemin, None)) if chemin else self.query_one(Onglets).refresh())
 
     def action_cherche_ici(self) -> None:
@@ -1304,14 +1312,14 @@ class LecteurScreen(Screen):
         if r:
             # Aether : badge SEARCH (puis SEARCH LOCKED) en gras sur primary, la recherche en gras primary à côté
             badge, role = (" RECHERCHE FIXÉE " if r["fixee"] else " RECHERCHE "), "$primary"
-        gauche = Text.assemble((" logbook  ", _t("$muted on $bg")), (badge, _t(f"bold $bg on {role}")))
+        gauche = Text.assemble((f" {self.NOM}  ", _t("$muted on $bg")), (badge, _t(f"bold $bg on {role}")))
         if r:
             compte = f" [{r['rang'] + 1}/{len(r['resultats'])}]" if r["fixee"] and r["resultats"] else ""
             gauche.append(f" {'/' if r['sens'] > 0 else '?'}{r['texte']}{compte}", style=_t("bold $primary on $bg"))
             if r["texte"] and not r["resultats"]:
                 gauche.append("  aucun résultat", style=_t("$warning on $bg"))
         aide = {
-            "lecture": "Entrée plier  q questionnaire",
+            "lecture": self.AIDE,
             "edition": "i insérer  dd  u annuler  Échap lecture  Ctrl+S",
             "insertion": "Échap édition  Ctrl+S enregistrer",
         }[lecture.mode]
@@ -1386,16 +1394,39 @@ class LecteurScreen(Screen):
         lecture._reconstruit()
         self.etat()
 
-    def action_enregistre(self) -> None:
+    def _change_ailleurs(self) -> bool:
+        """Le fichier n'est plus celui qu'on a ouvert (Syncthing, Obsidian, une autre fenêtre)."""
+        try:
+            return self.chemin.read_text(encoding="utf-8") != self.source
+        except FileNotFoundError:
+            return False                 # effacé : l'enregistrer le recrée
+        except (OSError, UnicodeDecodeError):
+            return True
+
+    def action_enregistre(self, ecrase: bool = False) -> None:
         lecture = self.query_one(Lecture)
+        if self.illisible:
+            self.app.notify("Ce fichier n'a pas pu être lu : rien n'est enregistré, pour ne pas l'écraser.",
+                            severity="error", timeout=5)
+            return
+        if not ecrase and self._change_ailleurs():
+            # 25/12 : l'éditeur sert à tout, et SEC_BRAIN n'a pas d'historique ; on n'écrase jamais sans demander
+            from .explorateur import Saisie
+
+            self.app.push_screen(Saisie("Modifié ailleurs", "Le fichier a changé ailleurs. L'écraser ?", confirmation=True),
+                                 lambda oui: self.action_enregistre(True) if oui is not None else None)
+            return
         texte = lecture.texte()
+        cible = self.chemin.resolve()        # à travers un lien : c'est le fichier visé qu'on écrit, le lien reste
         try:
             # remplacement atomique dans le même dossier : jamais de cours à moitié écrit, un seul changement pour
             # Syncthing
-            descripteur, temporaire = tempfile.mkstemp(dir=self.chemin.parent, prefix=".", suffix=".logbook-tmp")
+            descripteur, temporaire = tempfile.mkstemp(dir=cible.parent, prefix=".", suffix=".logbook-tmp")
             with os.fdopen(descripteur, "w", encoding="utf-8") as sortie:
                 sortie.write(texte)
-            os.replace(temporaire, self.chemin)
+            # mkstemp crée en 0600 : le fichier garde ses droits (0644 pour un nouveau)
+            os.chmod(temporaire, cible.stat().st_mode & 0o7777 if cible.exists() else 0o644)
+            os.replace(temporaire, cible)
         except OSError as erreur:
             self.app.notify(f"Enregistrement impossible : {erreur}", severity="error", timeout=5)
             return
@@ -1431,8 +1462,7 @@ class LecteurScreen(Screen):
         """Ctrl+K : le panneau Recherche d'Aether sur tous les cours ; le résultat choisi s'ouvre à sa ligne."""
         from .recherche import RechercheScreen
 
-        racine = getattr(self.store, "notes_root", None) or self.chemin.parent
-        self.app.push_screen(RechercheScreen(racine, onglet), self._ouvre_resultat)
+        self.app.push_screen(RechercheScreen(self.racine(), onglet), self._ouvre_resultat)
 
     def _ouvre_resultat(self, resultat) -> None:
         if not resultat:
@@ -1476,7 +1506,7 @@ class LecteurScreen(Screen):
         if ligne is None:
             ligne = getattr(self.app, "_tampons_pos", {}).get(chemin.resolve())
         module, chapitre = cours.rattache(self.store, chemin)
-        nouveau = LecteurScreen(self.store, chemin, module, chapitre, ligne)
+        nouveau = type(self)(self.store, chemin, module, chapitre, ligne)
         self.app.switch_screen(nouveau)
 
     def _rang(self) -> int:
