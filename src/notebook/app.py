@@ -339,11 +339,6 @@ class NotebookApp(LogbookApp):
     CSS = APP_CSS + """
     /* deux colonnes de 5 cases de 3 lignes, une ligne d'air, la date, le contour */
     #home-card { height: 19; max-height: 19; }
-    /* MOINS DE CADRES (26/12, Divin : « sature, pas tres beau ») : plus de contour autour de chaque case, seul le cadre
-       exterieur reste ; la case choisie est marquee par un fond discret, le survol par le texte */
-    #home-menu Button { border: none; height: 3; content-align: left middle; padding: 0 2; }
-    #home-menu Button:focus { border: none; background: $lb-border 40%; }
-    #home-menu Button:hover { border: none; color: $lb-primary; }
     #home-menu { height: 15; }
     #nb-actions { width: 1fr; height: 15; margin: 0 1 0 0; }
     #nb-recentes { width: 1fr; height: 15; margin: 0 0 0 1; }
