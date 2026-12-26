@@ -264,14 +264,26 @@ def _config_path() -> Path:
     return root / "logbook" / "theme"
 
 
+# UN THEME PAR APPLICATION (26/12/2026, Divin : « si je change le theme de Notebook, lgb ne doit pas changer »). Notebook
+# pose LOGBOOK_APP=notebook (notebook.main) : son theme vit dans ~/.config/logbook/theme-notebook ; lgb garde « theme ».
+# Le reste (panneaux, dernier) reste commun : seul le theme est separe.
+def _theme_path() -> Path:
+    app = os.environ.get("LOGBOOK_APP", "").strip().lower()
+    base = _config_path()
+    return base.with_name(f"theme-{app}") if app else base
+
+
 def saved_key() -> str:
-    """Thème au démarrage : LOGBOOK_THEME d'abord, puis le dernier choisi."""
+    """Thème au démarrage : LOGBOOK_THEME d'abord, puis le dernier choisi
+    par CETTE application (Notebook repart de celui de lgb la première fois)."""
     key = os.environ.get("LOGBOOK_THEME", "").strip().lower()
     if not key:
-        try:
-            key = _config_path().read_text(encoding="utf-8").strip()
-        except OSError:
-            key = ""
+        for path in (_theme_path(), _config_path()):
+            try:
+                key = path.read_text(encoding="utf-8").strip()
+                break
+            except OSError:
+                key = ""
     return key if key in PALETTE_BY_KEY else PALETTES[0].key
 
 
@@ -346,7 +358,7 @@ def save_place(number: int, chapter: str) -> None:
 
 
 def save_key(key: str) -> None:
-    path = _config_path()
+    path = _theme_path()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(key + "\n", encoding="utf-8")

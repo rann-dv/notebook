@@ -412,6 +412,7 @@ def nouvelle_note(chemin: Path) -> None:
 
 
 def main() -> None:
+    os.environ.setdefault("LOGBOOK_APP", "notebook")   # son propre theme (themes._theme_path, 26/12)
     lecteur = argparse.ArgumentParser(prog="nb", description="Notebook : l'éditeur de notes de logbook.")
     lecteur.add_argument("chemin", nargs="?", help="un dossier, ou une note (créée si elle n'existe pas)")
     chemin = lecteur.parse_args().chemin
