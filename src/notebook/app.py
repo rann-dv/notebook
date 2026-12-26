@@ -31,7 +31,7 @@ from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Static
 
-from .explorateur import Explorateur, Saisie
+from .explorateur import COURS, Explorateur, Saisie
 from .lecteur import Lecture, LecteurScreen
 from .recherche import RechercheScreen, fichiers_md
 from .themes import couleur as _t
@@ -202,11 +202,11 @@ class NoteScreen(LecteurScreen, inherit_bindings=False):
 class Menu(Widget):
     """L'accueil de Tsuzuri, relevé le 26/12 sur 150 × 45, 80 × 24 et 60 × 20 (Divin : « à la place du panneau énorme avec
     des énormes encadrés, fais comme ils ont fait ») : le logo, une phrase en muted, puis une liste sans
-    cadre de 56 colonnes : l'icône en primary à 2 colonnes, le nom à 5, la touche en muted au bout ; la ligne choisie en
+    cadre de 76 colonnes (56 chez eux ; élargie le 26/12, Divin : « élargis l'espace » entre noms et touches) : l'icône en primary à 2 colonnes, le nom à 5, la touche en muted au bout ; la ligne choisie en
     gras primary sur l'aplat element. Dessous, les dernières notes, puis le compte des notes et le dossier.
     Fenêtre trop basse pour le logo : « N O T E B O O K » sur une ligne, comme eux."""
 
-    LARGE = 56
+    LARGE = 76
     # SA COULEUR A LUI (26/12/2026, Divin : « change le rose de l accueil ») : sauge desaturee, meme douceur que le rose de
     # lgb (qui le garde), lueur presque blanche teintee de vert
     LOGO_COULEURS = ((150, 178, 160), (232, 244, 236))   # #96b2a0 / #e8f4ec
@@ -291,8 +291,9 @@ class Menu(Widget):
         return Text("\n").join([Text("")] * marge + centrees)
 
     def _sous(self, event) -> int | None:
-        gauche = max(0, (self.size.width - self.LARGE) // 2)
-        return self._rangs.get(event.y) if gauche <= event.x < gauche + self.LARGE else None
+        large = min(self.LARGE, self.size.width)
+        gauche = (self.size.width - large) // 2
+        return self._rangs.get(event.y) if gauche <= event.x < gauche + large else None
 
     def on_mouse_move(self, event) -> None:
         n = self._sous(event)
@@ -392,7 +393,7 @@ class AccueilNotebook(ScreenCursor, Screen):
         return f"{self.nombre}  ·  {dossier}" if self.nombre else dossier
 
     def entrees(self) -> list[tuple[str, str, str, str]]:
-        return [*self.MENU, *((str(n), "\ue609", note.stem, "recente") for n, note in enumerate(self.recentes, 1))]
+        return [*self.MENU, *((str(n), COURS, note.stem, "recente") for n, note in enumerate(self.recentes, 1))]
 
     def action_bouge(self, pas: int) -> None:
         menu = self.query_one(Menu)
