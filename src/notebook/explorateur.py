@@ -55,26 +55,29 @@ class Saisie(ModalScreen[str | None]):
         self.styles.background = Color.parse(current().roles()["veil"]).with_alpha(0.6)
         self.styles.align = ("center", "middle")
         panneau = self.query_one("#saisie-panneau")
-        panneau.styles.width, panneau.styles.height = 50, 11
+        panneau.styles.width, panneau.styles.height = 50, 10
         panneau.styles.background = current().bg
         self._dessine()
 
     def _dessine(self) -> None:
-        def centre(texte: str, style: str) -> Text:
-            return Text(texte.center(50).rstrip(), style=_t(style))
+        # Relevé sur Aether (New Note, Rename Note, Confirm Delete) le 26/12, Divin : « y a pas autant de marge dans
+        # Aether » : 10 lignes, une vide entre chacune, deux sous les touches, tout centré sauf le titre.
+        def centre(*morceaux) -> Text:
+            t = Text.assemble(*morceaux)
+            return Text.assemble(" " * ((50 - t.cell_len + 1) // 2), t)
 
         if self.confirmation:
-            milieu = [centre(self.consigne, "bold $warning"), Text("")]
+            detail = self.texte if len(self.texte) <= 44 else self.texte[:43] + "…"
+            consigne, champ = centre((self.consigne, _t("bold $error"))), centre((detail, _t("$text")))
             touches = "o: Confirmer  |  Échap: Annuler"
         else:
             # plus long que le panneau : on en voit la fin, là où l'on tape
-            visible = self.texte if len(self.texte) <= 43 else "…" + self.texte[-42:]
-            champ = Text("   " + visible, style=_t("$text"))
-            champ.append("█", style=_t("$primary"))
-            milieu = [Text("   " + self.consigne, style=_t("$text")), champ]
+            visible = self.texte if len(self.texte) <= 42 else "…" + self.texte[-41:]
+            consigne = centre((self.consigne, _t("$text")))
+            champ = centre(("> ", _t("$warning")), (visible + "█", _t("$text")))
             touches = "Entrée: Valider  |  Échap: Annuler"
-        lignes = [Text(""), Text("  " + self.titre, style=_t("bold $primary")), Text(""), Text(""), *milieu,
-                  Text(""), centre(touches, "italic $muted")]
+        lignes = [Text(""), Text.assemble("  ", (self.titre, _t("bold $primary"))), Text(""), consigne, Text(""), champ,
+                  Text(""), centre((touches, _t("italic $muted")))]
         self.query_one("#saisie-panneau", Static).update(Text("\n").join(lignes))
 
     def on_key(self, event) -> None:
@@ -113,7 +116,7 @@ class Explorateur(ModalScreen[Path | None]):
     BINDINGS = [Binding("escape", "ferme", "Fermer", show=False), Binding("alt+m", "ferme", "Fermer", show=False)]
 
     TITRE = "Explorateur"
-    TOUCHES = "  m ouvrir · j remonter · n cours · N dossier · r renommer · d supprimer"
+    TOUCHES = "  n cours · N dossier · r renommer · d supprimer"
     MOTS = {"aucun": "aucun cours", "ouvert": "le cours ouvert", "nouveau": "Nouveau cours", "nom": "Nom du cours :",
             "renommer": "Renommer le cours",
             "occupe": "C'est le cours ouvert : ouvre-en un autre avant de le supprimer."}
@@ -404,7 +407,7 @@ class Explorateur(ModalScreen[Path | None]):
             self.app.notify(f"« {self._nom(chemin)} » mis à la corbeille.", timeout=3)
             self._dessine()
 
-        self.app.push_screen(Saisie("Supprimer", f"« {self._nom(chemin)[:34]} » à la corbeille ?", confirmation=True),
+        self.app.push_screen(Saisie("Supprimer", "Mettre à la corbeille ?", self._nom(chemin), confirmation=True),
                              supprime)
 
     # ── touches ───────────────────────────────────────────────────────────────────────────────

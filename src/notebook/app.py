@@ -81,7 +81,7 @@ class StoreVide:
 # ══ les panneaux de l'éditeur, avec les mots de Notebook ══════════════════════════════════════
 
 class ExplorateurNotes(Explorateur):
-    TOUCHES = "  m ouvrir · j remonter · n note · N dossier · r renommer · d supprimer"
+    TOUCHES = "  n note · N dossier · r renommer · d supprimer"
     MOTS = {"aucun": "aucune note", "ouvert": "la note ouverte", "nouveau": "Nouvelle note", "nom": "Nom de la note :",
             "renommer": "Renommer la note",
             "occupe": "C'est la note ouverte : ouvre-en une autre avant de la supprimer."}
@@ -92,7 +92,7 @@ class ChoixDossier(ExplorateurNotes):
     M / J entrent et remontent comme d'habitude ; Entrée ouvre le dossier choisi, o celui où l'on se trouve."""
 
     TITRE = "Ouvrir un dossier"
-    TOUCHES = "  Entrée ouvrir ce dossier · o celui où je suis · m entrer · j remonter · N créer"
+    TOUCHES = "  Entrée ouvrir ce dossier · o celui où je suis · N créer"
     MOTS = {**ExplorateurNotes.MOTS, "aucun": "aucun sous-dossier · o l'ouvre"}
 
     def _enfants(self, dossier: Path, filtre: str = "") -> list[Path]:

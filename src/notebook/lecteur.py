@@ -1413,7 +1413,7 @@ class LecteurScreen(Screen):
             # 25/12 : l'éditeur sert à tout, et SEC_BRAIN n'a pas d'historique ; on n'écrase jamais sans demander
             from .explorateur import Saisie
 
-            self.app.push_screen(Saisie("Modifié ailleurs", "Le fichier a changé ailleurs. L'écraser ?", confirmation=True),
+            self.app.push_screen(Saisie("Modifié ailleurs", "Le fichier a changé ailleurs.", "L'écraser ?", confirmation=True),
                                  lambda oui: self.action_enregistre(True) if oui is not None else None)
             return
         texte = lecture.texte()
