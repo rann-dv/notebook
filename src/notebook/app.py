@@ -2,7 +2,7 @@
 indépendant ; il est toujours connecté au logbook, mais je peux l'ouvrir, avoir une page d'accueil et commencer une
 nouvelle note ou ouvrir depuis un dossier »).
 
-Une app SŒUR, pas une copie : l'éditeur (lecteur.py), l'explorateur, la recherche et l'accueil sont ceux de logbook ; ce
+Une app SŒUR, pas une copie : l'éditeur (lecteur.py), l'explorateur et la recherche sont ceux de logbook ; ce
 fichier ne change que l'accueil, le dossier de travail et les mots (« note » au lieu de « cours »). Une amélioration de
 l'éditeur sert donc aux deux.
 
@@ -21,19 +21,22 @@ import argparse
 import json
 import os
 import sys
-from datetime import datetime
 from pathlib import Path
 
+from rich.cells import cell_len
+from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
-from textual.content import Content
-from textual.widgets import Button, Static
+from textual.screen import Screen
+from textual.widget import Widget
+from textual.widgets import Static
 
 from .explorateur import Explorateur, Saisie
 from .lecteur import Lecture, LecteurScreen
-from .recherche import RechercheScreen
-from .ui import APP_CSS, HomeScreen, LogbookApp, english_now
+from .recherche import RechercheScreen, fichiers_md
+from .themes import couleur as _t
+from .ui import (GLOW_FPS, GLOW_HALF_WIDTH, GLOW_PAUSE, GLOW_SLANT, GLOW_STEP, LogbookApp, ScreenCursor,
+                 render_glowing_logo, render_logo)
 
 EXTENSIONS = {".md", ".markdown", ".txt"}
 RECENTES = 5
@@ -196,106 +199,221 @@ class NoteScreen(LecteurScreen, inherit_bindings=False):
 
 # ══ l'accueil ═════════════════════════════════════════════════════════════════════════════════
 
-def _libelle(touche: str, texte: str, largeur: int) -> Content:
-    texte = texte if len(texte) <= largeur else texte[: largeur - 1] + "…"
-    # assemblé, pas du balisage : un nom de fichier peut contenir des crochets
-    return Content.assemble((touche, "bold $lb-primary"), "  ", ("·", "$lb-muted"), "  ", texte.ljust(largeur))
+class Menu(Widget):
+    """L'accueil de Tsuzuri, relevé le 26/12 sur 150 × 45, 80 × 24 et 60 × 20 (Divin : « à la place du panneau énorme avec
+    des énormes encadrés, fais comme ils ont fait ») : le logo, une phrase en muted, puis une liste sans
+    cadre de 56 colonnes : l'icône en primary à 2 colonnes, le nom à 5, la touche en muted au bout ; la ligne choisie en
+    gras primary sur l'aplat element. Dessous, les dernières notes, puis le compte des notes et le dossier.
+    Fenêtre trop basse pour le logo : « N O T E B O O K » sur une ligne, comme eux."""
 
-
-class AccueilNotebook(HomeScreen, inherit_bindings=False):
-    LOGO = "NOTEBOOK"
-    PREMIER = "#nb-nouvelle"
+    LARGE = 56
     # SA COULEUR A LUI (26/12/2026, Divin : « change le rose de l accueil ») : sauge desaturee, meme douceur que le rose de
     # lgb (qui le garde), lueur presque blanche teintee de vert
     LOGO_COULEURS = ((150, 178, 160), (232, 244, 236))   # #96b2a0 / #e8f4ec
-    BOUTONS = (
-        ("n", "nouvelle", "Nouvelle note"),
-        ("o", "dossier", "Ouvrir un dossier"),
-        ("e", "explorer", "Explorer le dossier"),
-        ("f", "chercher", "Chercher une note"),
-        ("c", "cours", "Cours du logbook"),
+
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.choix = 0
+        self.lueur = -float(GLOW_HALF_WIDTH)
+        self._bout = 0.0                        # position où la lueur a quitté le logo
+        self._rangs: dict[int, int] = {}        # ligne dessinée → entrée, pour la souris
+
+    # La lueur de l'accueil de lgb, mêmes réglages : un minuteur rapide pendant le passage seulement, rien en pause ni
+    # sous un autre écran.
+    def on_mount(self) -> None:
+        self._images = self.set_interval(1 / GLOW_FPS, self._image, pause=True)
+        self._attente = self.set_timer(0.6, self._part)
+
+    def _part(self) -> None:
+        self.lueur = -float(GLOW_HALF_WIDTH)
+        self._images.resume()
+
+    def _image(self) -> None:
+        self.lueur += GLOW_STEP
+        if self.lueur > self._bout:
+            self._images.pause()
+            self._attente = self.set_timer(GLOW_PAUSE, self._part)
+        self.refresh()
+
+    def arrete(self) -> None:
+        self._images.pause()
+        self._attente.stop()
+
+    def reprend(self) -> None:
+        self.arrete()
+        self._attente = self.set_timer(0.3, self._part)
+
+    def _rangee(self, entree, choisie: bool, large: int) -> Text:
+        touche, icone, nom, _action = entree
+        note = touche.isdigit()
+        place = large - 8
+        t = Text("  ")
+        t.append(icone, style=_t("$info" if note else "$primary"))
+        t.append("  ")
+        libelle = Text(nom, style=_t("bold $primary" if choisie else "$text"))
+        libelle.truncate(place - 1, overflow="ellipsis")
+        libelle.pad_right(place - libelle.cell_len)
+        t.append_text(libelle)
+        t.append(f" {touche} ", style=_t("$muted"))
+        if choisie:
+            t.stylize_before(_t("on $element"))
+        return t
+
+    def render(self) -> Text:
+        accueil = self.screen
+        large, haut = self.size
+        entrees = accueil.entrees()
+        menu = [e for e in entrees if not e[0].isdigit()]
+        notes = [e for e in entrees if e[0].isdigit()]
+        self.choix = min(self.choix, len(entrees) - 1)
+        liste = min(self.LARGE, large)
+        corps = len(menu) + (len(notes) + 2 if notes else 0) + 6        # vides, phrase et compte compris
+        logo = render_logo(large, "NOTEBOOK").splitlines()
+        if len(logo) + corps > haut or max(map(cell_len, logo)) > large - 2:
+            logo = [" ".join("NOTEBOOK")]
+        larg_logo = max(map(cell_len, logo))
+        self._bout = larg_logo + GLOW_HALF_WIDTH + len(logo) * GLOW_SLANT
+        lignes = list(render_glowing_logo("\n".join(ligne.ljust(larg_logo) for ligne in logo), self.lueur,
+                                          self.LOGO_COULEURS).split("\n"))
+        lignes += [Text(""), Text("des notes en simples fichiers Markdown", style=_t("$muted")), Text("")]
+        self._rangs = {}
+        for n, entree in enumerate(entrees):
+            if notes and n == len(menu):
+                titre = Text("  \U000f02da  Récentes", style=_t("$muted"))
+                titre.pad_right(liste - titre.cell_len)
+                lignes += [Text(""), titre]
+            self._rangs[len(lignes)] = n
+            lignes.append(self._rangee(entree, n == self.choix, liste))
+        lignes += [Text(""), Text(accueil.compte(), style=_t("$muted"))]
+        marge = max(0, (haut - len(lignes)) // 2)
+        self._rangs = {y + marge: n for y, n in self._rangs.items()}
+        centrees = [Text.assemble(" " * max(0, (large - ligne.cell_len) // 2), ligne) for ligne in lignes]
+        return Text("\n").join([Text("")] * marge + centrees)
+
+    def _sous(self, event) -> int | None:
+        gauche = max(0, (self.size.width - self.LARGE) // 2)
+        return self._rangs.get(event.y) if gauche <= event.x < gauche + self.LARGE else None
+
+    def on_mouse_move(self, event) -> None:
+        n = self._sous(event)
+        if n is not None and n != self.choix:
+            self.choix = n
+            self.refresh()
+
+    def on_click(self, event) -> None:
+        n = self._sous(event)
+        if n is not None:
+            self.choix = n
+            self.refresh()
+            self.screen.action_ouvre_choix()
+
+
+class AccueilNotebook(ScreenCursor, Screen):
+    # (touche, icône, nom, action) ; les icônes sont celles de Tsuzuri, plus le dossier et le livre
+    MENU = (
+        ("n", "\uf15b", "Nouvelle note", "nouvelle"),
+        ("f", "\U000f0349", "Chercher une note", "chercher"),
+        ("e", "\U000f0645", "Explorateur", "explorer"),
+        ("o", "\uf07c", "Ouvrir un dossier", "dossier"),
+        ("c", "\uf02d", "Cours du logbook", "cours"),
+        ("p", "\U000f03d8", "Thèmes", "themes"),
+        ("?", "\uf11c", "Raccourcis", "raccourcis"),
+        ("q", "\U000f0a48", "Quitter", "quit"),
     )
     BINDINGS = [
-        *(Binding(touche, action, nom) for touche, action, nom in BOUTONS),
+        # p et ? sont déjà à l'app, partout
+        *(Binding(touche, action, nom) for touche, _i, nom, action in MENU if touche not in "p?"),
         Binding("s", "chercher('contenu')", "Chercher dans toutes les notes"),
         *(Binding(str(n), f"recente({n})", "", show=False) for n in range(1, RECENTES + 1)),
-        Binding("q", "quit", "Quitter"),
-        Binding("k,up,ctrl+k", "focus_menu_up", "Monter", show=False),
-        Binding("l,down,ctrl+l", "focus_menu_down", "Descendre", show=False),
-        Binding("j,left", "colonne(0)", show=False),
-        Binding("m,right", "colonne(1)", show=False),
+        Binding("k,up", "bouge(-1)", show=False),
+        Binding("l,down", "bouge(1)", show=False),
+        Binding("m,right,enter", "ouvre_choix", show=False),
     ]
+    DEFAULT_CSS = """
+    AccueilNotebook { background: $lb-bg; }
+    #nb-menu { width: 1fr; height: 1fr; }
+    #nb-etat { height: 1; }
+    """
+
+    def __init__(self, store) -> None:
+        super().__init__()
+        self.store = store
+        self.recentes: list[Path] = []
+        self.nombre: str | None = None
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="home-layout"):
-            with Vertical(id="home-content"):
-                yield Static("", id="brand-title", markup=False)
-                yield Static("", id="brand-subtitle", markup=False)
-            with Vertical(id="home-panel-center"):
-                with Vertical(id="home-card"):
-                    with Horizontal(id="home-menu"):
-                        with Vertical(id="nb-actions"):
-                            for touche, action, nom in self.BOUTONS:
-                                yield Button(_libelle(touche, nom, 19), id=f"nb-{action}")
-                        with Vertical(id="nb-recentes"):
-                            for n in range(1, RECENTES + 1):
-                                yield Button("", id=f"nb-recente-{n}")
-                            yield Static("Tes dernières notes\nviendront ici.", id="nb-vide")
-                    yield Static("", id="home-status", markup=False)
+        yield Menu(id="nb-menu")
+        yield Static("", id="nb-etat", markup=False)
+
+    def on_mount(self) -> None:
+        self.rafraichit()
 
     def on_screen_resume(self) -> None:
-        self._refresh_recentes()
+        super().on_screen_resume()
+        self.rafraichit()
+        self.query_one(Menu).reprend()
+
+    def on_screen_suspend(self) -> None:
+        self.query_one(Menu).arrete()
 
     def on_resize(self) -> None:
-        self.call_after_refresh(self._refresh_recentes)
+        self.call_after_refresh(self.recolor)
 
-    def _refresh_recentes(self) -> None:
-        if not self.query("#nb-recentes"):
+    def rafraichit(self) -> None:
+        """Dernières notes et dossier ont pu changer ; le compte se fait à part, un grand dossier prend du temps."""
+        if not self.query("#nb-menu"):
             return
-        self.query_one("#brand-subtitle", Static).update(_tilde(self.app.dossier))
         self.recentes = self.app.recentes()
-        # les deux colonnes calées à gauche pareil : les libellés remplissent la case
-        place = max(10, self.query_one("#nb-recentes").size.width - 11)
-        for touche, action, nom in self.BOUTONS:
-            self.query_one(f"#nb-{action}", Button).label = _libelle(touche, nom, place)
-        for n in range(1, RECENTES + 1):
-            bouton = self.query_one(f"#nb-recente-{n}", Button)
-            bouton.display = n <= len(self.recentes)
-            if bouton.display:
-                bouton.label = _libelle(str(n), self.recentes[n - 1].stem, place)
-        self.query_one("#nb-vide").display = not self.recentes
+        self.run_worker(self._compte, thread=True, exclusive=True, group="compte")
+        self.recolor()
 
-    def _refresh_meta(self) -> None:
-        self.query_one("#home-status", Static).update(english_now(datetime.now()))
+    def _compte(self) -> None:
+        dossier = self.app.dossier
+        trouves, coupe = fichiers_md(dossier)
+        self.app.call_from_thread(self._pose_compte, dossier, f"{len(trouves)}{'+' if coupe else ''}", len(trouves))
 
-    def _fetch_weather(self) -> None:
-        """Pas de météo ici : Notebook n'envoie rien sur le réseau."""
+    def _pose_compte(self, dossier: Path, texte: str, nombre: int) -> None:
+        if dossier == self.app.dossier:         # on a pu changer de dossier entre-temps
+            self.nombre = f"{texte} note{'s' if nombre > 1 else ''}"
+            self.recolor()
 
-    def _actions_boutons(self) -> dict:
-        actions = {f"nb-{action}": getattr(self, f"action_{action}") for _t, action, _n in self.BOUTONS}
-        for n in range(1, RECENTES + 1):
-            actions[f"nb-recente-{n}"] = lambda n=n: self.action_recente(n)
-        return actions
+    def recolor(self) -> None:
+        """Redessine ; appelé aussi par l'app à chaque changement de thème."""
+        if not self.query("#nb-menu"):
+            return
+        self.query_one(Menu).refresh()
+        barre = self.query_one("#nb-etat", Static)
+        gauche = Text.assemble((" notebook  ", _t("$muted")), (" ACCUEIL ", _t("bold $bg on $muted")))
+        droite = Text(f"\U000f024b  {self.app.dossier.name or '/'} ", style=_t("$muted"))
+        barre.update(Text.assemble(gauche, " " * max(1, self.size.width - gauche.cell_len - droite.cell_len), droite))
 
-    # ── déplacements : deux colonnes ──────────────────────────────────────────────────────────
-    def _colonnes(self) -> list[list[Button]]:
-        return [[b for b in self.query(f"{nom} Button") if b.display] for nom in ("#nb-actions", "#nb-recentes")]
+    def compte(self) -> str:
+        dossier = _tilde(self.app.dossier)
+        return f"{self.nombre}  ·  {dossier}" if self.nombre else dossier
 
-    def _ou(self) -> tuple[int, int]:
-        for c, boutons in enumerate(self._colonnes()):
-            if self.app.focused in boutons:
-                return c, boutons.index(self.app.focused)
-        return 0, 0
+    def entrees(self) -> list[tuple[str, str, str, str]]:
+        return [*self.MENU, *((str(n), "\ue609", note.stem, "recente") for n, note in enumerate(self.recentes, 1))]
 
-    def _move_menu_focus(self, offset: int) -> None:
-        c, n = self._ou()
-        boutons = self._colonnes()[c]
-        boutons[min(max(n + offset, 0), len(boutons) - 1)].focus()
+    def action_bouge(self, pas: int) -> None:
+        menu = self.query_one(Menu)
+        menu.choix = min(max(menu.choix + pas, 0), len(self.entrees()) - 1)
+        menu.refresh()
 
-    def action_colonne(self, cible: int) -> None:
-        boutons = self._colonnes()[cible]
-        if boutons:
-            boutons[min(self._ou()[1], len(boutons) - 1)].focus()
+    def action_ouvre_choix(self) -> None:
+        touche, _icone, _nom, action = self.entrees()[self.query_one(Menu).choix]
+        if touche.isdigit():
+            self.action_recente(int(touche))
+        else:
+            getattr(self, f"action_{action}")()
+
+    def action_themes(self) -> None:
+        self.app.action_choose_theme()
+
+    def action_raccourcis(self) -> None:
+        self.app.action_which_key()
+
+    def action_quit(self) -> None:
+        self.app.exit()
 
     # ── actions ───────────────────────────────────────────────────────────────────────────────
     def action_nouvelle(self) -> None:
@@ -309,8 +427,9 @@ class AccueilNotebook(HomeScreen, inherit_bindings=False):
                              lambda choisi: self._change(choisi) if choisi else None)
 
     def _change(self, dossier: Path) -> None:
+        self.nombre = None
         self.app.change_dossier(dossier)
-        self._refresh_recentes()
+        self.rafraichit()
 
     def action_explorer(self) -> None:
         self.app.push_screen(ExplorateurNotes(self.app.dossier), lambda chemin: self.app.ouvre(chemin) if chemin else None)
@@ -336,15 +455,6 @@ class AccueilNotebook(HomeScreen, inherit_bindings=False):
 
 class NotebookApp(LogbookApp):
     TITLE = "Notebook"
-    CSS = APP_CSS + """
-    /* deux colonnes de 5 cases de 3 lignes, une ligne d'air, la date, le contour */
-    #home-card { height: 19; max-height: 19; }
-    #home-menu { height: 15; }
-    #nb-actions { width: 1fr; height: 15; margin: 0 1 0 0; }
-    #nb-recentes { width: 1fr; height: 15; margin: 0 0 0 1; }
-    #nb-vide { height: 15; content-align: center middle; text-align: center; color: $lb-muted; }
-    """
-
     def __init__(self, fabrique, dossier: Path | None = None, note: Path | None = None) -> None:
         self.fabrique = fabrique                      # construit le store du journal ; peut échouer
         super().__init__(self._journal())
