@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
@@ -390,6 +391,27 @@ class Lecture(ScrollView, can_focus=True):
 
     def _rang_de(self, source: int) -> int:
         return max((n for n, l in enumerate(self.lignes) if 0 <= l.source <= source), default=0)
+
+    def liens_ici(self) -> list:
+        """Les liens de la ligne du curseur ; en écriture, celui où est le curseur s'il y en a un."""
+        from .liens import liens
+
+        if not self.lignes:
+            return []
+        if self.mode != "lecture":
+            trouves = liens(self.brut[self.ligne_ed]) if self.ligne_ed < len(self.brut) else []
+            return [l for l in trouves if l.debut <= self.col_ed < l.fin] or trouves
+        ligne = self.lignes[min(self.curseur, len(self.lignes) - 1)]
+        if not 0 <= ligne.source < len(self.brut) or not ligne.texte.plain.strip():
+            return []
+        if _CLOTURE.match(self.brut[ligne.source]):
+            return []                    # un bloc de code
+        # un paragraphe coupé en plusieurs lignes, ou un tableau dont toutes les rangées renvoient à la première : les
+        # liens qu'on VOIT sur cette ligne d'abord, sinon ceux de tout le morceau
+        fin = next((l.source for l in self.lignes[self.curseur:] if l.source > ligne.source), len(self.brut))
+        trouves = [l for brute in self.brut[ligne.source:fin] for l in liens(brute)]
+        plat = ligne.texte.plain.casefold()
+        return [l for l in trouves if l.texte.casefold() in plat] or trouves
 
     def suis(self) -> None:
         """Une autre fenêtre a changé le texte de ce document : le redessiner sans que le passage lu ne bouge."""
@@ -1593,6 +1615,8 @@ class LecteurScreen(Screen):
         Binding("e", "editer", "Mode édition"),
         Binding("i", "inserer", "Mode insertion"),
         Binding("ctrl+s", "enregistre", "Enregistrer", show=False),
+        Binding("o", "ouvre_lien", "Ouvrir le lien", show=False),
+        Binding("ctrl+o", "revient", "Revenir avant le lien", show=False),
         Binding("ctrl+k", "recherche", "Chercher dans tous les cours"),
         # Alt+J : l'explorateur flottant (Alt+M ou Échap le referme), comme le passage aux panneaux de gauche ailleurs
         # avec des fenêtres côte à côte, Alt+J K L M passe de l'une à l'autre (sa config NeoVim) ; tout à gauche, Alt+J
@@ -1856,6 +1880,7 @@ class LecteurScreen(Screen):
         ("f", "recherche('fichiers')", "Chercher un cours"),
         ("s", "recherche('contenu')", "Chercher dans tous les cours"),
         ("slash", "cherche_ici", "Chercher dans ce cours"),
+        ("o", "ouvre_lien", "Ouvrir le lien"),
         # <leader>- et <leader>| de LazyVim
         ("minus", "decoupe('s')", "Couper en dessous"),
         ("vertical_line", "decoupe('v')", "Couper à droite"),
@@ -1883,6 +1908,120 @@ class LecteurScreen(Screen):
         panneau = self._explorateur()
         self.app.push_screen(panneau, lambda chemin: self._ouvre_resultat((chemin, None), panneau.decoupe) if chemin
                              else self.etat())
+
+    # ── suivre les liens (27/12, Divin) : o en LECTURE, Espace o partout ; Ctrl+O revient, comme dans NeoVim ──
+    def action_ouvre_lien(self) -> None:
+        liens = list({l.cible: l for l in self.lecture.liens_ici()}.values())
+        if not liens:
+            self.app.notify("Pas de lien sur cette ligne.", timeout=2)
+        elif len(liens) == 1:
+            self._suit_lien(liens[0])
+        else:
+            from .ui import WhichKeyScreen
+
+            self._liens = liens[:9]
+            self.app.push_screen(WhichKeyScreen(
+                [(str(n), str(n), l.texte if len(l.texte) <= 60 else l.texte[:59] + "…", self, f"choisit_lien({n - 1})")
+                 for n, l in enumerate(self._liens, 1)]))
+
+    def action_choisit_lien(self, rang: int) -> None:
+        self._suit_lien(self._liens[rang])
+
+    def _suit_lien(self, lien) -> None:
+        from . import liens
+
+        if liens.est_adresse(lien.cible):
+            # une note vient parfois d'ailleurs : seulement le web, le courrier et Obsidian, pas file: ni autre chose
+            if lien.cible.split(":")[0].lower() in ("http", "https", "mailto", "obsidian"):
+                self._ouvre_dehors(lien.cible)
+            else:
+                self.app.notify(f"Lien non ouvert : {lien.cible[:60]}", severity="warning", timeout=4)
+            return
+        coffre = liens.coffre(self.chemin, self.racine())
+        cible = liens.trouve(lien, self.chemin, coffre)
+        if cible is None:
+            self._lien_absent(lien)
+            return
+        if cible.suffix.lower() not in liens.NOTES:
+            # image, PDF… : l'appli habituelle. Un programme ou un lanceur, jamais.
+            if os.access(cible, os.X_OK) or cible.suffix.lower() in (".desktop", ".sh", ".appimage"):
+                self.app.notify(f"« {cible.name} » est un programme : pas lancé d'ici.", severity="warning", timeout=4)
+            else:
+                self._ouvre_dehors(str(cible))
+            return
+        ici = cible.resolve() == self.chemin.resolve()
+        try:
+            texte = self.lecture.texte() if ici else cible.read_text(encoding="utf-8", errors="replace")
+        except OSError as erreur:
+            self.app.notify(f"Illisible : {erreur}", severity="error", timeout=4)
+            return
+        ligne = liens.ligne_titre(lien, texte.splitlines())
+        if "#" in lien.cible and ligne is None:
+            self.app.notify("Le titre visé n'est plus dans la note.", severity="warning", timeout=3)
+        depart = (self.chemin, self.lecture.ligne_fichier())
+
+        def va() -> None:
+            self._chemin_retour().append(depart)
+            if ici:
+                self._ouvre_resultat((cible, ligne))
+            else:
+                self._bascule(cible, ligne)
+
+        va() if ici else self.avant_de_changer(va)
+
+    def _chemin_retour(self) -> list:
+        if not hasattr(self.app, "_retours"):
+            self.app._retours = []
+        return self.app._retours
+
+    def action_revient(self) -> None:
+        retours = self._chemin_retour()
+        while retours and not retours[-1][0].is_file():
+            retours.pop()                # renommée ou supprimée depuis
+        if not retours:
+            self.app.notify("Rien avant : tu n'as pas suivi de lien.", timeout=2)
+            return
+        chemin, ligne = retours[-1]
+
+        def va() -> None:
+            retours.pop()
+            if chemin.resolve() == self.chemin.resolve():
+                self._ouvre_resultat((chemin, ligne))
+            else:
+                self._bascule(chemin, ligne)
+
+        va() if chemin.resolve() == self.chemin.resolve() else self.avant_de_changer(va)
+
+    def _lien_absent(self, lien) -> None:
+        from .explorateur import Saisie
+
+        nom = lien.cible.partition("#")[0].strip()
+        if not lien.wiki or "/" in nom or nom.startswith(".") or (Path(nom).suffix and Path(nom).suffix[1:].isalpha()):
+            self.app.notify(f"Introuvable : {nom[:60]}", severity="warning", timeout=4)
+            return
+        nouvelle = self.chemin.parent / f"{nom}.md"
+
+        def cree(oui: str | None) -> None:
+            if oui is None:
+                return
+            try:
+                with nouvelle.open("x", encoding="utf-8") as sortie:
+                    sortie.write(f"# {nom}\n")
+            except OSError as erreur:
+                self.app.notify(f"Création impossible : {erreur}", severity="error", timeout=5)
+                return
+            self._suit_lien(lien)
+
+        self.app.push_screen(Saisie("Note introuvable", "La créer ici ?", nom, confirmation=True), cree)
+
+    def _ouvre_dehors(self, cible: str) -> None:
+        try:
+            subprocess.Popen(["xdg-open", cible], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError as erreur:
+            self.app.notify(f"Ouverture impossible : {erreur}", severity="error", timeout=5)
+            return
+        self.app.notify(f"Ouvert : {cible if len(cible) <= 60 else cible[:59] + '…'}", timeout=2)
 
     def action_cherche_ici(self) -> None:
         lecture = self.lecture
@@ -1913,7 +2052,7 @@ class LecteurScreen(Screen):
             if r["texte"] and not r["resultats"]:
                 gauche.append("  aucun résultat", style=_t("$warning on $bg"))
         aide = {
-            "lecture": self.AIDE,
+            "lecture": ("o lien  " if lecture.mode == "lecture" and lecture.liens_ici() else "") + self.AIDE,
             "edition": "i insérer  dd  u annuler  Échap lecture  Ctrl+S",
             "insertion": "Échap édition  Ctrl+S enregistrer",
             "visuel": "Espace mise en forme  y copier  d couper  Échap",
