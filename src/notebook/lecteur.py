@@ -33,6 +33,7 @@ from textual.widgets import Static
 from textual.widget import Widget
 
 from . import recuperation
+from .edition import Edition
 from .fenetres import Fenetres
 from .themes import couleur as _t
 
@@ -242,10 +243,6 @@ class Ligne:
     source: int = -1      # ligne du texte (sans frontmatter) d'où elle vient : l'éditeur s'ouvre dessus
 
 
-# ce qui ouvre une ligne et doit rester hors des marques de mise en forme : retrait, citation, puce ou numéro, case, #
-_TETE = re.compile(r"\s*(?:>\s?)*(?:(?:[-*+]|\d+[.)])\s+(?:\[.\]\s+)?|#{1,6}\s+)?")
-
-
 def _aplat_visuel() -> str:
     """Le fond de la sélection : un tiers de primary dans le fond. Le rôle selection sert à la ligne du curseur, trop
     discret ici ; et il faut qu'il se voie aussi sur l'aplat des blocs de code."""
@@ -294,7 +291,7 @@ def _du_document(nom: str) -> property:
     return property(lambda self: getattr(self.doc, nom), lambda self, valeur: setattr(self.doc, nom, valeur))
 
 
-class Lecture(ScrollView, can_focus=True):
+class Lecture(Edition, ScrollView, can_focus=True):
     """Le texte du cours. K haut, L bas (touches de NeoVim de Divin), Entrée plie le titre sous le curseur."""
 
     BINDINGS = [
@@ -317,10 +314,6 @@ class Lecture(ScrollView, can_focus=True):
     # le texte et son annulation sont au document, partagés entre les fenêtres qui le montrent
     entete, brut, fin_ligne = _du_document("entete"), _du_document("brut"), _du_document("fin_ligne")
     modifie, _annule, _refait = _du_document("modifie"), _du_document("annule"), _du_document("refait")
-    # ce que dd, ou d / y en VISUEL, a pris : commun à tout l'éditeur, on le colle dans une autre fenêtre
-    _presse: list[str] = []
-    _presse_entiere = True          # des lignes entières (dd, V) se collent en dessous ; un bout de ligne, sur place
-
     def __init__(self, doc: Document, depart: int | None = None, **kwargs) -> None:
         super().__init__(**kwargs)
         self._regle_affichage()
@@ -336,9 +329,8 @@ class Lecture(ScrollView, can_focus=True):
         self.mode = "lecture"
         self.ligne_ed, self.col_ed = 0, 0
         self._pos: tuple[int, int] | None = None      # (ligne affichée, colonne) du curseur d'édition
-        self._attente = ""         # d en attente de dd
-        self._ancre: tuple[int, int] | None = None    # VISUEL : l'autre bout de la sélection
-        self._par_lignes = False                       # V : des lignes entières
+        self._de_lecture = False                      # sélection à la souris commencée en LECTURE
+        self._neuf_edition()
         self._dernier_j = 0.0
         # Recherche dans le cours, comme Aether (/ ? Ctrl+F) : None, ou {texte, sens, fixee, resultats, rang}
         self.recherche: dict | None = None
@@ -956,6 +948,7 @@ class Lecture(ScrollView, can_focus=True):
 
     def sors_edition(self) -> None:
         self.mode = "lecture"
+        self._neuf_edition()
         self._pos = None
         self._construit()
         rang = max((n for n, l in enumerate(self.lignes) if 0 <= l.source <= self.ligne_ed), default=0)
@@ -979,25 +972,6 @@ class Lecture(ScrollView, can_focus=True):
         fin = len(self.brut[self.ligne_ed])
         self.col_ed = min(max(self.col_ed, 0), fin if self.mode == "insertion" else max(fin - 1, 0))
 
-    def _mot(self, sens: int) -> None:
-        """w / b : début du mot suivant / précédent, en passant à la ligne voisine au bout."""
-        ligne, col = self.brut[self.ligne_ed], self.col_ed
-        if sens > 0:
-            m = re.compile(r"(?<!\S)\S|(?<=\W)\w|(?<=\w)[^\w\s]").search(ligne, col + 1)
-            if m:
-                self.col_ed = m.start()
-            elif self.ligne_ed < len(self.brut) - 1:
-                self.ligne_ed += 1
-                suivante = self.brut[self.ligne_ed]
-                self.col_ed = len(suivante) - len(suivante.lstrip())
-        else:
-            debuts = [m.start() for m in re.finditer(r"\w+|[^\w\s]+", ligne) if m.start() < col]
-            if debuts:
-                self.col_ed = debuts[-1]
-            elif self.ligne_ed > 0:
-                self.ligne_ed -= 1
-                self.col_ed = len(self.brut[self.ligne_ed])
-
     def _annuler(self, depuis: list, vers: list) -> None:
         if not depuis:
             self.app.notify("Rien à " + ("annuler." if depuis is self._annule else "refaire."), timeout=2)
@@ -1005,284 +979,6 @@ class Lecture(ScrollView, can_focus=True):
         vers.append((list(self.brut), self.ligne_ed, self.col_ed))
         self.brut, self.ligne_ed, self.col_ed = depuis.pop()
         self.modifie = True
-
-    def _touche_edition(self, touche: str, car: str | None) -> bool:
-        attente, self._attente = self._attente, ""
-        b = self.brut
-        if attente == "d":
-            if car == "d":
-                self._instantane()
-                Lecture._presse, Lecture._presse_entiere = [b.pop(self.ligne_ed)], True
-                if not b:
-                    b.append("")
-                self._touche_change()
-            return True
-        if touche == "escape":
-            # comme Aether : sortir de l'écriture avec des modifications demande d'abord quoi en faire
-            self.screen.apres_confirmation(self.sors_edition)
-            return True
-        if touche == "space":
-            self.app.call_later(self.app.action_which_key)
-            return True
-        if touche in ("j", "left"):
-            self.col_ed -= 1
-        elif touche in ("m", "right"):
-            self.col_ed += 1
-        elif touche in ("k", "up"):
-            self.ligne_ed -= 1
-        elif touche in ("l", "down"):
-            self.ligne_ed += 1
-        elif car == "0" or touche == "home":
-            self.col_ed = 0
-        elif car == "^":
-            self.col_ed = len(b[self.ligne_ed]) - len(b[self.ligne_ed].lstrip())
-        elif car == "$" or touche == "end":
-            self.col_ed = len(b[self.ligne_ed])
-        elif car == "g":
-            self.ligne_ed, self.col_ed = 0, 0
-        elif car == "G":
-            self.ligne_ed = len(b) - 1
-        elif car == "w":
-            self._mot(1)
-        elif car == "b":
-            self._mot(-1)
-        elif car in ("i", "a", "I", "A"):
-            self._instantane()
-            self.mode = "insertion"
-            ligne = b[self.ligne_ed]
-            if car == "a":
-                self.col_ed = min(self.col_ed + 1, len(ligne))
-            elif car == "I":
-                self.col_ed = len(ligne) - len(ligne.lstrip())
-            elif car == "A":
-                self.col_ed = len(ligne)
-        elif car in ("o", "O"):
-            self._instantane()
-            suite = _suite_liste(b[self.ligne_ed]) if car == "o" else ""
-            if car == "o":
-                self.ligne_ed += 1
-            b.insert(self.ligne_ed, suite)
-            self.col_ed = len(suite)
-            self.mode = "insertion"
-            self._touche_change()
-        elif car == "x":
-            ligne = b[self.ligne_ed]
-            if ligne:
-                self._instantane()
-                b[self.ligne_ed] = ligne[:self.col_ed] + ligne[self.col_ed + 1:]
-                self._touche_change()
-        elif car == "D":
-            self._instantane()
-            b[self.ligne_ed] = b[self.ligne_ed][:self.col_ed]
-            self._touche_change()
-        elif car == "d":
-            self._attente = "d"
-            return True
-        elif car in ("p", "P") and self._presse:
-            self._instantane()
-            if self._presse_entiere:
-                if car == "p":
-                    self.ligne_ed += 1
-                b[self.ligne_ed:self.ligne_ed] = list(self._presse)
-                self.col_ed = 0
-            else:
-                col = min(self.col_ed + (car == "p"), len(b[self.ligne_ed]))
-                self.col_ed = max(self._colle(self.ligne_ed, col) - 1, 0)
-            self._touche_change()
-        elif car in ("v", "V"):
-            self.mode = "visuel"
-            self._ancre, self._par_lignes = (self.ligne_ed, self.col_ed), car == "V"
-        elif car == "u":
-            self._annuler(self._annule, self._refait)
-        elif touche == "ctrl+r":
-            self._annuler(self._refait, self._annule)
-        else:
-            return car is not None      # une lettre sans commande ne s'écrit pas : on est en ÉDITION
-        return True
-
-    # ── VISUEL (27/12, Divin) ────────────────────────────────────────────────────────────────────
-    # Les touches du champ de saisie de lgb (ui.VimKeys) : v par caractères, V par lignes, o change de bout, y d c, et
-    # Espace pour la mise en forme (code, gras, italique, barré), avec les mêmes lettres et la même fonction.
-    def _bornes_visuel(self) -> tuple[tuple[int, int], tuple[int, int]]:
-        """(ligne, colonne) de début et de fin, fin exclue ; le caractère sous le curseur est pris, comme dans vim."""
-        (l1, c1), (l2, c2) = sorted((self._ancre, (self.ligne_ed, self.col_ed)))
-        if self._par_lignes:
-            return (l1, 0), (l2, len(self.brut[l2]))
-        return (l1, min(c1, len(self.brut[l1]))), (l2, min(c2 + 1, len(self.brut[l2])))
-
-    def _selection(self) -> dict[int, tuple[int, int]]:
-        """Colonnes sélectionnées de chaque ligne du texte."""
-        if self.mode != "visuel" or self._ancre is None:
-            return {}
-        (l1, c1), (l2, c2) = self._bornes_visuel()
-        return {n: (c1 if n == l1 else 0, c2 if n == l2 else len(self.brut[n])) for n in range(l1, l2 + 1)}
-
-    def _sors_visuel(self, ou: tuple[int, int] | None = None) -> None:
-        self.mode, self._ancre = "edition", None
-        if ou is not None:
-            self.ligne_ed, self.col_ed = ou
-
-    def _colle(self, ligne: int, col: int, morceaux: list[str] | None = None) -> int:
-        """Insère `morceaux` (par défaut ce que d / y ont pris) dans la ligne ; rend la colonne où il finit."""
-        b, morceaux = self.brut, list(self._presse if morceaux is None else morceaux)
-        avant, apres = b[ligne][:col], b[ligne][col:]
-        morceaux[0] = avant + morceaux[0]
-        fin = len(morceaux[-1])
-        morceaux[-1] += apres
-        b[ligne:ligne + 1] = morceaux
-        self.ligne_ed = ligne + len(morceaux) - 1
-        return fin
-
-    def on_paste(self, event) -> None:
-        """Ctrl+Maj+V, ou le clic du milieu : le texte d'une autre appli. En INSERTION au curseur, en ÉDITION après lui
-        (comme p), en VISUEL à la place de la sélection."""
-        event.stop()
-        event.prevent_default()
-        texte = event.text.replace("\r\n", "\n").replace("\r", "\n")
-        # un copier depuis un terminal ou un PDF traîne des caractères de contrôle invisibles : pas dans la note
-        texte = "".join(c for c in texte if c in "\n\t" or c.isprintable() or c in "\u200d\ufe0f\u00a0\u202f\u2009")
-        if not texte:
-            return
-        if self.recherche and not self.recherche["fixee"]:
-            self.recherche["texte"] += texte.split("\n")[0]
-            self._trouve()
-            return
-        if self.mode == "lecture":
-            self.app.notify("Rien n'est collé en LECTURE : i pour écrire, puis colle.", severity="warning", timeout=3)
-            return
-        self._instantane()
-        if self.mode == "visuel":
-            if self._par_lignes:
-                texte = texte.removesuffix("\n")
-            self._retire_selection()
-            self._sors_visuel()
-            col = self.col_ed
-        else:
-            self._borne()
-            col = min(self.col_ed + (self.mode == "edition"), len(self.brut[self.ligne_ed]))
-        fin = self._colle(self.ligne_ed, col, texte.split("\n"))
-        self.col_ed = fin if self.mode == "insertion" else max(fin - 1, 0)
-        self._touche_change()
-        self._borne()
-        self._reconstruit()
-        self.screen.propage(self)
-
-    def _retire_selection(self) -> None:
-        (l1, c1), (l2, c2) = self._bornes_visuel()
-        b = self.brut
-        b[l1:l2 + 1] = [b[l1][:c1] + b[l2][c2:]]
-        self.ligne_ed, self.col_ed = l1, c1
-
-    def _touche_visuel(self, touche: str, car: str | None) -> bool:
-        from .ui import _word_bounds
-
-        attente, self._attente = self._attente, ""
-        b = self.brut
-        if attente in ("i", "a"):
-            if car == "w" and (bornes := _word_bounds(b[self.ligne_ed], self.col_ed, attente == "a")):
-                self._ancre, self.col_ed = (self.ligne_ed, bornes[0]), max(bornes[1] - 1, bornes[0])
-            return True
-        if touche == "escape":
-            self._sors_visuel()
-        elif touche == "space":
-            self.app.call_later(self._menu_mise_en_forme)
-        elif car in ("i", "a"):
-            self._attente = car
-        elif car in ("v", "V"):
-            if (car == "V") == self._par_lignes:
-                self._sors_visuel()
-            else:
-                self._par_lignes = car == "V"
-        elif car == "o":
-            ici = (self.ligne_ed, self.col_ed)
-            (self.ligne_ed, self.col_ed), self._ancre = self._ancre, ici
-        elif car in ("y", "d", "x", "c", "s"):
-            (l1, c1), (l2, c2) = self._bornes_visuel()
-            pris = [b[n][a:z] for n, (a, z) in self._selection().items()]
-            Lecture._presse, Lecture._presse_entiere = pris, self._par_lignes
-            self.app.copy_to_clipboard("\n".join(pris))         # aussi dans les autres applis, comme dans lgb
-            if car == "y":
-                self._sors_visuel((l1, c1))
-                return True
-            self._instantane()
-            if self._par_lignes and car in ("d", "x"):
-                del b[l1:l2 + 1]
-                if not b:
-                    b.append("")
-                self._sors_visuel((min(l1, len(b) - 1), 0))
-            else:
-                self._retire_selection()
-                self._sors_visuel()
-                if car in ("c", "s"):
-                    self.mode = "insertion"
-            self._touche_change()
-        elif car in ("p", "P") and self._presse:
-            # remplace la sélection
-            self._instantane()
-            entiere = self._par_lignes
-            self._retire_selection()
-            if self._presse_entiere and entiere:
-                b[self.ligne_ed:self.ligne_ed + 1] = list(self._presse)
-                self._sors_visuel((self.ligne_ed, 0))
-            elif self._presse_entiere:
-                # des lignes entières à la place d'un bout de ligne : elles se mettent entre les deux moitiés
-                avant, apres = b[self.ligne_ed][:self.col_ed], b[self.ligne_ed][self.col_ed:]
-                b[self.ligne_ed:self.ligne_ed + 1] = [avant, *self._presse, apres]
-                self._sors_visuel((self.ligne_ed + 1, 0))
-            else:
-                fin = self._colle(self.ligne_ed, self.col_ed)
-                self._sors_visuel((self.ligne_ed, max(fin - 1, 0)))
-            self._touche_change()
-        elif car == "~":
-            self._instantane()
-            debut = self._bornes_visuel()[0]
-            for n, (a, z) in self._selection().items():
-                b[n] = b[n][:a] + b[n][a:z].swapcase() + b[n][z:]
-            self._sors_visuel(debut)
-            self._touche_change()
-        elif touche in ("j", "k", "l", "m", "w", "b", "g", "left", "right", "up", "down", "home", "end") \
-                or car in ("G", "0", "^", "$"):
-            return self._touche_edition(touche, car)             # les mêmes déplacements : la sélection suit
-        else:
-            return car is not None
-        return True
-
-    def _menu_mise_en_forme(self) -> None:
-        from .ui import VISUAL_STYLES, WhichKeyScreen, _wk_key_label
-
-        entrees = [(touche, _wk_key_label(touche), nom, self, f"mise_en_forme({n})")
-                   for n, (touche, nom, _marque) in enumerate(VISUAL_STYLES)]
-        entrees.append(("r", _wk_key_label("r"), "Retirer la mise en forme", self, "mise_en_forme(-1)"))
-        self.app.push_screen(WhichKeyScreen(entrees))
-
-    def action_mise_en_forme(self, rang: int) -> None:
-        """Ligne par ligne : une marque Markdown ne passe pas à la ligne. La puce, le # ou le > du début restent dehors :
-        « **- point** » n'est plus une liste."""
-        from .ui import VISUAL_STYLES, restyle_segment
-
-        if self.mode != "visuel":
-            return
-        marque = "" if rang < 0 else VISUAL_STYLES[rang][2]
-        selection = self._selection()
-        ou = self._bornes_visuel()[0]
-        self._instantane()
-        avant = list(self.brut)
-        for n, (a, z) in selection.items():
-            tete = _TETE.match(self.brut[n])
-            a = max(a, tete.end() if tete else 0)
-            if a < z:
-                self.brut[n], debut = restyle_segment(self.brut[n], a, z, marque)
-                if n == ou[0]:
-                    # sur le mot, pas sur ses marques : refaire « v i w » puis le même style le retire
-                    ou = (n, debut + (len(marque) if marque and self.brut[n].startswith(marque, debut) else 0))
-        if self.brut == avant:
-            self._annule.pop()
-        else:
-            self._touche_change()
-        self._sors_visuel(ou)
-        self._borne()
-        self._reconstruit()
-        self.screen.propage(self)
 
     def _touche_insertion(self, touche: str, car: str | None) -> bool:
         from .ui import JK_DELAY
@@ -1448,8 +1144,12 @@ class Lecture(ScrollView, can_focus=True):
             event.prevent_default()
             self.screen.action_enregistre()
             return
+        if self.mode == "insertion" and self._frappe is not None:
+            self._frappe.append((touche, car))
         traite = {"insertion": self._touche_insertion, "visuel": self._touche_visuel}.get(
             self.mode, self._touche_edition)(touche, car)
+        if self.mode != "insertion":
+            self._frappe = None
         if not traite:
             # Ctrl+…, Alt+… sans commande ici : comportement habituel (Ctrl+Q, etc.)
             await super()._on_key(event)
@@ -2042,6 +1742,7 @@ class LecteurScreen(Screen):
             "visuel": (" VISUEL LIGNES " if lecture._par_lignes else " VISUEL ", "$warning"),
         }.get(lecture.mode, (" LECTURE ", "$muted"))
         r = lecture.recherche
+        attente = "".join(lecture._attente)
         if r:
             # Aether : badge SEARCH (puis SEARCH LOCKED) en gras sur primary, la recherche en gras primary à côté
             badge, role = (" RECHERCHE FIXÉE " if r["fixee"] else " RECHERCHE "), "$primary"
@@ -2051,6 +1752,8 @@ class LecteurScreen(Screen):
             gauche.append(f" {'/' if r['sens'] > 0 else '?'}{r['texte']}{compte}", style=_t("bold $primary on $bg"))
             if r["texte"] and not r["resultats"]:
                 gauche.append("  aucun résultat", style=_t("$warning on $bg"))
+        if attente:
+            gauche.append(f" {attente}", style=_t("bold $text on $bg"))      # la commande commencée (« 2d »)
         aide = {
             "lecture": ("o lien  " if lecture.mode == "lecture" and lecture.liens_ici() else "") + self.AIDE,
             "edition": "i insérer  dd  u annuler  Échap lecture  Ctrl+S",
@@ -2145,6 +1848,7 @@ class LecteurScreen(Screen):
         lecture.entre_edition()
         lecture._instantane()
         lecture.mode = "insertion"
+        lecture._note_change(["i"])
         lecture._reconstruit()
         self.etat()
 
