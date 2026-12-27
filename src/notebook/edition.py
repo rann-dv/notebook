@@ -333,7 +333,7 @@ class Edition:
     # ── ce que prend un opérateur ───────────────────────────────────────────────────────────────
     def _objet(self, autour: bool, quoi: str):
         """iw aw, i" a", i( a(, ip ap… : ((ligne, début), (ligne, fin exclue), lignes entières), ou None."""
-        from .ui import _word_bounds
+        from .socle import _word_bounds
 
         b, l, c = self.brut, self.ligne_ed, self.col_ed
         ligne = b[l]
@@ -678,7 +678,7 @@ class Edition:
         self._de_lecture = False
 
     def _menu_mise_en_forme(self) -> None:
-        from .ui import VISUAL_STYLES, WhichKeyScreen, _wk_key_label
+        from .socle import VISUAL_STYLES, WhichKeyScreen, _wk_key_label
 
         entrees = [(touche, _wk_key_label(touche), nom, self, f"mise_en_forme({n})")
                    for n, (touche, nom, _marque) in enumerate(VISUAL_STYLES)]
@@ -688,7 +688,7 @@ class Edition:
     def action_mise_en_forme(self, rang: int) -> None:
         """Ligne par ligne : une marque Markdown ne passe pas à la ligne. La puce, le # ou le > du début restent dehors :
         « **- point** » n'est plus une liste."""
-        from .ui import VISUAL_STYLES, restyle_segment
+        from .socle import VISUAL_STYLES, restyle_segment
 
         if self.mode != "visuel":
             return

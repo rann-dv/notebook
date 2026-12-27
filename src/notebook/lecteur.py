@@ -26,7 +26,6 @@ from rich.style import Style
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from rich.cells import cell_len
 from textual.geometry import Size
 from textual.screen import ModalScreen, Screen
 from textual.scroll_view import ScrollView
@@ -1026,7 +1025,7 @@ class Lecture(Edition, ScrollView, can_focus=True):
         self.modifie = True
 
     def _touche_insertion(self, touche: str, car: str | None) -> bool:
-        from .ui import JK_DELAY
+        from .socle import JK_DELAY
 
         b = self.brut
         ligne = b[self.ligne_ed]
@@ -1299,7 +1298,7 @@ class Lecture(Edition, ScrollView, can_focus=True):
 
     # ── compléter [[ (27/12, Divin) : le menu de la saisie de lgb, mêmes touches ; après un #, les titres de la note visée ──
     def _menu(self):
-        from .ui import CompletionMenu
+        from .socle import CompletionMenu
 
         return next(iter(self.screen.query(CompletionMenu)), None)
 
@@ -1433,7 +1432,7 @@ class Lecture(Edition, ScrollView, can_focus=True):
         self._reconstruit()
 
     def on_click(self, event) -> None:
-        from .ui import _word_bounds
+        from .socle import _word_bounds
 
         if event.button == 1 and event.chain == 1 and self.mode == "lecture" and (ou := self._clic[3]):
             case = _CASE.match(self.brut[ou[1][0]])
@@ -1667,7 +1666,7 @@ class LecteurScreen(Screen):
         # colonne 7, ligne vide, comme l'en-tête d'Aether
         from textual.containers import Horizontal, Vertical
 
-        from .ui import CompletionMenu
+        from .socle import CompletionMenu
 
         with Horizontal(id="lecteur-corps"):
             with Vertical(id="lecteur-page"):
@@ -1810,7 +1809,7 @@ class LecteurScreen(Screen):
 
     def action_menu_fenetres(self) -> None:
         """Ctrl+W : le menu Espace ouvert directement sur le groupe Fenêtres."""
-        from .ui import WhichKeyScreen, _which_key_entries
+        from .socle import WhichKeyScreen, _which_key_entries
 
         entrees = _which_key_entries(self.app)
         menu = WhichKeyScreen(next(e[4] for e in entrees if e[0] == "w"))
@@ -1948,7 +1947,7 @@ class LecteurScreen(Screen):
         elif len(liens) == 1:
             self._suit_lien(liens[0])
         else:
-            from .ui import WhichKeyScreen
+            from .socle import WhichKeyScreen
 
             self._liens = liens[:9]
             self.app.push_screen(WhichKeyScreen(
@@ -2328,7 +2327,7 @@ class LecteurScreen(Screen):
 
     def _bascule(self, chemin: Path, ligne: int | None = None, lecture: Lecture | None = None) -> None:
         """Ouvre `chemin` dans la fenêtre ; déjà ouvert dans une autre, c'est le même document."""
-        from . import cours
+        from . import journal
 
         lecture = lecture or self.lecture
         self._memorise(lecture)
@@ -2338,7 +2337,7 @@ class LecteurScreen(Screen):
         neuf = doc is None
         if neuf:
             doc = Document(chemin)
-            doc.module, doc.chapitre = cours.rattache(self.store, chemin)
+            doc.module, doc.chapitre = journal.rattache(self.store, chemin)
         lecture.charge(doc, ligne)
         if lecture is self.lecture:
             self._arrive()
@@ -2395,11 +2394,10 @@ class LecteurScreen(Screen):
             self.apres_confirmation(self._quitte)
 
     def _quitte(self) -> None:
-        from . import cours
-        from .quiz import QuizScreen
+        from . import journal
 
-        if cours.questions(self.chemin):
-            self.app.switch_screen(QuizScreen(self.store, self.chemin, self.module, self.chapitre))
+        if journal.questions(self.chemin):
+            self.app.switch_screen(journal.questionnaire(self.store, self.chemin, self.module, self.chapitre))
         else:
             self.app.pop_screen()
             self.app.notify("Pas de « Question de vérification » dans ce cours : pas de questionnaire.", timeout=3)

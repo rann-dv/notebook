@@ -31,13 +31,13 @@ from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Static
 
-from . import recuperation, tmux
+from . import journal, recuperation, tmux
 from .fenetres import Noeud
 from .explorateur import COURS, Explorateur, Saisie
 from .lecteur import LecteurScreen
 from .recherche import RechercheScreen, fichiers_md
 from .themes import couleur as _t
-from .ui import (GLOW_FPS, GLOW_HALF_WIDTH, GLOW_PAUSE, GLOW_SLANT, GLOW_STEP, LogbookApp, ScreenCursor,
+from .socle import (GLOW_FPS, GLOW_HALF_WIDTH, GLOW_PAUSE, GLOW_SLANT, GLOW_STEP, AppSocle, ScreenCursor,
                  render_glowing_logo, render_logo)
 
 EXTENSIONS = {".md", ".markdown", ".txt"}
@@ -253,14 +253,12 @@ class NoteScreen(LecteurScreen, inherit_bindings=False):
         return RechercheNotes(self.racine(), onglet)
 
     def _quitte(self) -> None:
-        from . import cours
-
-        if self.chapitre is not None and cours.questions(self.chemin):
+        if self.chapitre is not None and journal.questions(self.chemin):
             # le journal est RELU juste avant : Notebook reste ouvert des heures, et le questionnaire réécrit tout l'état ;
             # avec celui du démarrage, il effacerait ce que lgb a enregistré entre-temps
             self.app.relit_journal()
             self.store = self.app.store
-            self.module, self.chapitre = cours.rattache(self.store, self.chemin)
+            self.module, self.chapitre = journal.rattache(self.store, self.chemin)
             super()._quitte()
         else:
             self.app.pop_screen()
@@ -533,14 +531,15 @@ class AccueilNotebook(ScreenCursor, Screen):
 
 # ══ l'app ═════════════════════════════════════════════════════════════════════════════════════
 
-class NotebookApp(LogbookApp):
+class NotebookApp(AppSocle):
     TITLE = "Notebook"
     # l'accueil n'a pas de fenêtres : Alt+J K L M va droit aux panneaux de tmux (l'éditeur a les siennes, et passe avant)
     BINDINGS = [Binding(f"alt+{cote}", f"tmux('{cote}')", show=False) for cote in "jklm"]
 
     def __init__(self, fabrique, dossier: Path | None = None, note: Path | None = None) -> None:
         self.fabrique = fabrique                      # construit le store du journal ; peut échouer
-        super().__init__(self._journal())
+        super().__init__()
+        self.store = self._journal()
         etat = lit_etat()
         cours = getattr(self.store, "notes_root", None)
         retenu = Path(etat["dossier"]) if isinstance(etat.get("dossier"), str) else None
@@ -565,9 +564,7 @@ class NotebookApp(LogbookApp):
         return AccueilNotebook(self.store)
 
     def lecteur(self, chemin, ligne: int | None = None, neuve: bool = False) -> NoteScreen:
-        from .cours import rattache
-
-        module, chapitre = rattache(self.store, chemin)
+        module, chapitre = journal.rattache(self.store, chemin)
         return NoteScreen(self.store, Path(chemin), module, chapitre, ligne, neuve=neuve)
 
     def ouvre(self, chemin: Path, ligne: int | None = None) -> None:
@@ -665,10 +662,7 @@ def main() -> None:
                 lecteur.error(f"impossible d'ouvrir « {cible} » : {erreur}")
             note = cible
 
-    from .__main__ import _find_root, _notes_root
-    from .storage import LogbookStore
-
-    NotebookApp(lambda: LogbookStore(_find_root(), notes_root=_notes_root()), dossier, note).run()
+    NotebookApp(journal.store, dossier, note).run()
 
 
 if __name__ == "__main__":
