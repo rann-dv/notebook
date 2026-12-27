@@ -133,6 +133,7 @@ class Explorateur(ModalScreen[Path | None]):
         self.choix: dict[Path, int] = {}         # la ligne choisie dans chaque dossier visité : on la retrouve en revenant
         self.filtre, self.saisie = "", False
         self.haut = 0
+        self.decoupe: str | None = None          # Ctrl+V / Ctrl+S : ouvrir dans une nouvelle fenêtre (27/12)
         if self.actuel:
             self.choix[self.dossier] = next((n for n, p in enumerate(self._enfants(self.dossier)) if p == self.actuel), 0)
 
@@ -332,6 +333,9 @@ class Explorateur(ModalScreen[Path | None]):
     def _tampons(self) -> list[Path]:
         return getattr(self.app, "_tampons", [])
 
+    def _editeurs(self) -> list:
+        return [e for e in self.app.screen_stack if hasattr(e, "suit_renommage")]
+
     def _nouveau(self, est_dossier: bool) -> None:
         cible = self.dossier
 
@@ -374,7 +378,9 @@ class Explorateur(ModalScreen[Path | None]):
             except OSError as erreur:
                 self.app.notify(f"Renommage impossible : {erreur}", severity="error", timeout=5)
                 return
-            # les onglets ouverts suivent le nouveau nom
+            # les documents et les onglets ouverts suivent le nouveau nom
+            for ecran in self._editeurs():
+                ecran.suit_renommage(chemin, nouveau)
             tampons = self._tampons()
             for k, t in enumerate(tampons):
                 if t == chemin or chemin in t.parents:
@@ -389,7 +395,8 @@ class Explorateur(ModalScreen[Path | None]):
         self.app.push_screen(Saisie(titre, "Nouveau nom :", self._nom(chemin)), renomme)
 
     def _supprime(self, chemin: Path) -> None:
-        if self.actuel and (self.actuel == chemin or chemin in self.actuel.parents):
+        ouverts = [d.chemin for e in self._editeurs() for d in e.documents()] + ([self.actuel] if self.actuel else [])
+        if any(o == chemin or chemin in o.parents for o in ouverts):
             self.app.notify(self.MOTS["occupe"], severity="warning",
                             timeout=4)
             return
@@ -449,6 +456,13 @@ class Explorateur(ModalScreen[Path | None]):
                     event.prevent_default()        # arrêtée AVANT de fermer : l'Entrée filait au lecteur
                     self.dismiss(choisi)
                     return
+            elif touche in ("ctrl+v", "ctrl+s") and choisi is not None and not choisi.is_dir():
+                # à droite / en dessous, comme les panneaux de LazyVim
+                event.stop()
+                event.prevent_default()
+                self.decoupe = "v" if touche == "ctrl+v" else "s"
+                self.dismiss(choisi)
+                return
             elif car == "/":
                 self.saisie = True
             elif touche == "escape" and self.filtre:

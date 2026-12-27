@@ -32,7 +32,7 @@ from textual.widget import Widget
 from textual.widgets import Static
 
 from .explorateur import COURS, Explorateur, Saisie
-from .lecteur import Lecture, LecteurScreen
+from .lecteur import LecteurScreen
 from .recherche import RechercheScreen, fichiers_md
 from .themes import couleur as _t
 from .ui import (GLOW_FPS, GLOW_HALF_WIDTH, GLOW_PAUSE, GLOW_SLANT, GLOW_STEP, LogbookApp, ScreenCursor,
@@ -152,13 +152,16 @@ class NoteScreen(LecteurScreen, inherit_bindings=False):
 
     def on_mount(self) -> None:
         # celui de LecteurScreen est appelé par Textual, lui aussi
-        self.app.retient(self.chemin)
         if self.neuve:
             self.call_after_refresh(self._commence)
 
+    def _arrive(self) -> None:
+        super()._arrive()
+        self.app.retient(self.chemin)
+
     def _commence(self) -> None:
         """Une note neuve s'ouvre prête à écrire, sous son titre."""
-        lecture = self.query_one(Lecture)
+        lecture = self.lecture
         lecture.entre_edition()
         lecture._instantane()
         if lecture.brut[-1]:
@@ -172,16 +175,15 @@ class NoteScreen(LecteurScreen, inherit_bindings=False):
     def racine(self) -> Path:
         return self.app.dossier
 
-    def action_explorateur(self) -> None:
+    def _explorateur(self):
         # la note peut venir d'ailleurs que du dossier de travail : l'explorateur s'ouvre alors chez elle
         racine = self.racine()
         if racine.resolve() not in self.chemin.resolve().parents:
             racine = self.chemin.parent
-        self.app.push_screen(ExplorateurNotes(racine, self.chemin),
-                             lambda chemin: self._ouvre_resultat((chemin, None)) if chemin else self.refresh())
+        return ExplorateurNotes(racine, self.chemin)
 
-    def action_recherche(self, onglet: str = "contenu") -> None:
-        self.app.push_screen(RechercheNotes(self.racine(), onglet), self._ouvre_resultat)
+    def _recherche(self, onglet: str):
+        return RechercheNotes(self.racine(), onglet)
 
     def _quitte(self) -> None:
         from . import cours

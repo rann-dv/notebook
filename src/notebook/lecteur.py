@@ -31,6 +31,7 @@ from textual.strip import Strip
 from textual.widgets import Static
 from textual.widget import Widget
 
+from .fenetres import Fenetres
 from .themes import couleur as _t
 
 MARGE = 7            # la mini-carte des titres tient dans les 7 premières colonnes, comme dans Aether
@@ -239,6 +240,38 @@ class Ligne:
     source: int = -1      # ligne du texte (sans frontmatter) d'où elle vient : l'éditeur s'ouvre dessus
 
 
+class Document:
+    """Un fichier ouvert. Deux fenêtres sur le même fichier partagent le même Document, comme les buffers de NeoVim : ce
+    qu'on écrit dans l'une est dans l'autre, avec une seule annulation et un seul « modifié »."""
+
+    def __init__(self, chemin: Path) -> None:
+        self.chemin = Path(chemin)
+        self.module = self.chapitre = None
+        self.illisible = False
+        try:
+            self.source = self.chemin.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as erreur:
+            self.source = f"# Fichier illisible\n\n{erreur}"
+            self.illisible = True        # ce message ne doit jamais être enregistré à la place du fichier
+        self.annule: list[tuple[list[str], int, int]] = []
+        self.refait: list[tuple[list[str], int, int]] = []
+        self.fin_ligne = self.source.endswith("\n")
+        self.jette()
+
+    def jette(self) -> None:
+        """Le texte tel qu'il est enregistré."""
+        self.entete, self.brut = _decoupe(self.source)
+        self.modifie = False
+
+    def frontmatter(self) -> int:
+        """Lignes du fichier cachées avant la première ligne de `brut`."""
+        return self.entete.count("\n")
+
+
+def _du_document(nom: str) -> property:
+    return property(lambda self: getattr(self.doc, nom), lambda self, valeur: setattr(self.doc, nom, valeur))
+
+
 class Lecture(ScrollView, can_focus=True):
     """Le texte du cours. K haut, L bas (touches de NeoVim de Divin), Entrée plie le titre sous le curseur."""
 
@@ -259,22 +292,27 @@ class Lecture(ScrollView, can_focus=True):
     Lecture { height: 1fr; background: $lb-bg; }
     """
 
-    def __init__(self, source: str, nom: str = "", **kwargs) -> None:
+    # le texte et son annulation sont au document, partagés entre les fenêtres qui le montrent
+    entete, brut, fin_ligne = _du_document("entete"), _du_document("brut"), _du_document("fin_ligne")
+    modifie, _annule, _refait = _du_document("modifie"), _du_document("annule"), _du_document("refait")
+    _presse: list[str] = []         # ce que dd a pris : commun à tout l'éditeur, on le colle dans une autre fenêtre
+
+    def __init__(self, doc: Document, depart: int | None = None, **kwargs) -> None:
         super().__init__(**kwargs)
-        self.nom = nom
+        self._regle_affichage()
+        self._neuf(doc, depart)
+
+    def _neuf(self, doc: Document, depart: int | None) -> None:
+        self.doc = doc
+        self._premier_affichage = True
+        self.depart = depart             # ouvert depuis la recherche : le curseur va sur la ligne trouvée
         self._premier = True
-        self.entete, self.brut = _decoupe(source)
-        self.fin_ligne = source.endswith("\n")
         # LECTURE / ÉDITION / INSERTION (20/12, Divin) : l'édition se fait SUR le rendu du lecteur ; seule la ligne
         # sous le curseur montre ses marques markdown, tout le reste (tableaux, blocs de code…) reste rendu
         self.mode = "lecture"
         self.ligne_ed, self.col_ed = 0, 0
-        self.modifie = False
         self._pos: tuple[int, int] | None = None      # (ligne affichée, colonne) du curseur d'édition
-        self._annule: list[tuple[list[str], int, int]] = []
-        self._refait: list[tuple[list[str], int, int]] = []
         self._attente = ""         # d en attente de dd
-        self._registre: list[str] = []
         self._dernier_j = 0.0
         # Recherche dans le cours, comme Aether (/ ? Ctrl+F) : None, ou {texte, sens, fixee, resultats, rang}
         self.recherche: dict | None = None
@@ -283,6 +321,28 @@ class Lecture(ScrollView, can_focus=True):
         self.titres: list[tuple[int, str]] = []      # (niveau, texte) de chaque titre, dans l'ordre
         self.curseur = 0
         self._largeur = 0
+        self._vu: list[str] = []         # le texte de la dernière construction : dit si une autre fenêtre l'a changé
+
+    def charge(self, doc: Document, depart: int | None = None) -> None:
+        """Montre un autre fichier dans cette fenêtre."""
+        self._neuf(doc, depart)
+        self.scroll_to(y=0, animate=False)
+        self._construit()
+
+    def _copie(self) -> Lecture:
+        """La fenêtre qu'ouvre une découpe : même fichier, même endroit (NeoVim)."""
+        nouvelle = Lecture(self.doc, self.ligne_fichier())
+        nouvelle.plies = set(self.plies)
+        if self.mode != "lecture":
+            nouvelle.mode, nouvelle.ligne_ed, nouvelle.col_ed = "edition", self.ligne_ed, self.col_ed
+        return nouvelle
+
+    def ligne_fichier(self) -> int | None:
+        """La ligne du curseur, dans le fichier."""
+        source = self._ici()[0]
+        return source + self.doc.frontmatter() if self.lignes and source >= 0 else None
+
+    def _regle_affichage(self) -> None:
         # posé en ligne : le CSS d'un widget perd contre celui de l'app. Sans ça, la barre verticale mangeait deux
         # colonnes et une barre horizontale parasite apparaissait au-dessus de la barre d'état
         self.styles.overflow_x = "hidden"
@@ -292,8 +352,44 @@ class Lecture(ScrollView, can_focus=True):
 
     # ── construction ───────────────────────────────────────────────────────────────────────────
     def on_resize(self) -> None:
-        if self._utile() != self._largeur:
+        if self._utile() == self._largeur and self.lignes:
+            self._place(self.curseur)        # la hauteur seule a changé (découpe) : le curseur reste visible
+            return
+        source = self._ici()[0]
+        self._construit()
+        if self.mode == "lecture" and source >= 0 and not self._premier_affichage:
+            # une autre largeur change le nombre de lignes : on reste sur le même passage, pas sur le même numéro
+            self.curseur = self._rang_de(source)
+        self._premier_affichage = False
+        self._place(self.curseur)
+
+    def _rang_de(self, source: int) -> int:
+        return max((n for n, l in enumerate(self.lignes) if 0 <= l.source <= source), default=0)
+
+    def suis(self) -> None:
+        """Une autre fenêtre a changé le texte de ce document : le redessiner sans que le passage lu ne bouge."""
+        avant, apres = self._vu, self.brut
+        if avant == apres:
+            return
+        debut = next((n for n, (a, b) in enumerate(zip(avant, apres)) if a != b), min(len(avant), len(apres)))
+        ecart = len(apres) - len(avant)
+
+        def glisse(n: int) -> int:
+            if n > debut or (n == debut and ecart > 0 and n < len(avant) and apres[n + ecart] == avant[n]):
+                return max(debut, n + ecart)
+            return n
+
+        air = self.curseur - self.scroll_offset.y
+        if self.mode == "lecture":
+            source = glisse(self._ici()[0])
             self._construit()
+            self.curseur = self._rang_de(source)
+        else:
+            self.ligne_ed = glisse(self.ligne_ed)
+            self._borne()
+            self._construit()
+        self.scroll_to(y=max(0, self.curseur - air), animate=False)
+        self.refresh()
 
     def _utile(self) -> int:
         """Largeur réellement dessinable : sans la barre de défilement verticale."""
@@ -541,13 +637,14 @@ class Lecture(ScrollView, can_focus=True):
             # à l'ouverture, le curseur sur le premier titre (Aether), pas sur le nom du fichier ; ouvert depuis la
             # recherche, sur la ligne trouvée
             self._premier = False
-            cible = getattr(self.screen, "ligne_depart", None)
+            cible = self.depart
             if cible is not None:
-                cible -= len(self.screen.source.splitlines()) - len(self.brut)     # frontmatter caché
-                self.curseur = max((n for n, l in enumerate(lignes) if 0 <= l.source <= cible), default=0)
+                if not edite:
+                    self.curseur = self._rang_de(cible - self.doc.frontmatter())
                 self.call_after_refresh(self._place, self.curseur)
             else:
                 self.curseur = next((n for n, l in enumerate(lignes) if l.titre >= 0), 0)
+        self._vu = list(self.brut)
         self.virtual_size = Size(self._largeur, len(lignes))
         self.refresh()
         self.screen.etat()
@@ -683,7 +780,10 @@ class Lecture(ScrollView, can_focus=True):
         ligne.append_text(marge if a_gauche else Text(" " * MARGE))
         if index < len(self.lignes):
             contenu = self.lignes[index].texte.copy()
-            if index == self.curseur and self.mode != "lecture":
+            if index == self.curseur and getattr(self.screen, "lecture", self) is not self:
+                # une fenêtre où l'on n'est pas : juste un repère discret, sinon on ne sait plus où l'on écrit
+                contenu = Text.assemble(("▶ ", _t("$muted")), contenu)
+            elif index == self.curseur and self.mode != "lecture":
                 # en ÉDITION / INSERTION, pas de ligne du curseur : seul le curseur, comme dans Aether (20/12, Divin)
                 contenu = Text.assemble("  ", contenu)
                 if self._pos and self._pos[0] == index:
@@ -831,7 +931,7 @@ class Lecture(ScrollView, can_focus=True):
         if attente == "d":
             if car == "d":
                 self._instantane()
-                self._registre = [b.pop(self.ligne_ed)]
+                Lecture._presse = [b.pop(self.ligne_ed)]
                 if not b:
                     b.append("")
                 self._touche_change()
@@ -897,11 +997,11 @@ class Lecture(ScrollView, can_focus=True):
         elif car == "d":
             self._attente = "d"
             return True
-        elif car in ("p", "P") and self._registre:
+        elif car in ("p", "P") and self._presse:
             self._instantane()
             if car == "p":
                 self.ligne_ed += 1
-            b[self.ligne_ed:self.ligne_ed] = list(self._registre)
+            b[self.ligne_ed:self.ligne_ed] = list(self._presse)
             self.col_ed = 0
             self._touche_change()
         elif car == "u":
@@ -1086,6 +1186,10 @@ class Lecture(ScrollView, can_focus=True):
         if self.mode != "lecture":
             self._borne()
             self._reconstruit()
+        self.screen.propage(self)
+
+    def on_focus(self) -> None:
+        self.screen.devient_courante(self)       # clic, retour d'un panneau
 
     def pourcentage(self) -> int:
         if len(self.lignes) <= 1:
@@ -1158,8 +1262,9 @@ class Onglets(Widget):
         tampons, rang = ecran.tampons(), ecran._rang()
         if not self.autres_visibles or not tampons:
             tampons, rang = [ecran.chemin], 0
-        modifie = ecran.query_one(Lecture).modifie
-        larges = [2 + cell_len(t.stem) + (2 if n == rang and modifie else 0) for n, t in enumerate(tampons)]
+        modifies = {d.chemin.resolve() for d in ecran.documents() if d.modifie}
+        montres = {d.chemin.resolve() for d in ecran.documents()}
+        larges = [2 + cell_len(t.stem) + (2 if t.resolve() in modifies else 0) for t in tampons]
         place = self.size.width - 2 * MARGE - 8          # 8 : les deux compteurs
 
         def tient(a: int, b: int) -> bool:
@@ -1183,11 +1288,12 @@ class Onglets(Widget):
             if n == rang:
                 ligne.append("▣ ", style=_t("$primary"))
                 ligne.append(tampons[n].stem, style=_t("bold $text"))
-                if modifie:
-                    ligne.append(" ●", style=_t("$warning"))
             else:
-                ligne.append("  " + tampons[n].stem, style=_t("$muted"))
+                # visible dans une autre fenêtre : en texte normal, entre l'allumé et les autres (bufferline)
+                ligne.append("  " + tampons[n].stem, style=_t("$text" if tampons[n].resolve() in montres else "$muted"))
                 self._zones.append((x, ligne.cell_len, tampons[n]))
+            if tampons[n].resolve() in modifies:
+                ligne.append(" ●", style=_t("$warning"))
         if fin < len(tampons):
             ligne.append(" " * self.ECART + f"{len(tampons) - fin}›", style=_t("$muted"))
         return ligne
@@ -1203,7 +1309,7 @@ class Onglets(Widget):
         for debut, fin, chemin in getattr(self, "_zones", []):
             if debut <= event.x < fin:
                 ecran = self.screen
-                ecran.apres_confirmation(lambda: ecran._bascule(chemin))
+                ecran.avant_de_changer(lambda: ecran._bascule(chemin))
                 return
 
 
@@ -1217,7 +1323,18 @@ class LecteurScreen(Screen):
         Binding("ctrl+s", "enregistre", "Enregistrer", show=False),
         Binding("ctrl+k", "recherche", "Chercher dans tous les cours"),
         # Alt+J : l'explorateur flottant (Alt+M ou Échap le referme), comme le passage aux panneaux de gauche ailleurs
-        Binding("alt+j", "explorateur", "Explorateur", show=False),
+        # avec des fenêtres côte à côte, Alt+J K L M passe de l'une à l'autre (sa config NeoVim) ; tout à gauche, Alt+J
+        # continue vers l'explorateur
+        Binding("alt+j", "fenetre('j')", "Fenêtre de gauche, puis explorateur", show=False),
+        Binding("alt+k", "fenetre('k')", "Fenêtre du haut", show=False),
+        Binding("alt+l", "fenetre('l')", "Fenêtre du bas", show=False),
+        Binding("alt+m", "fenetre('m')", "Fenêtre de droite", show=False),
+        Binding("ctrl+w", "menu_fenetres", "Fenêtres", show=False),
+        # Ctrl + flèches : la taille, comme LazyVim
+        Binding("ctrl+right", "taille('v', 2)", "Fenêtre plus large", show=False),
+        Binding("ctrl+left", "taille('v', -2)", "Fenêtre plus étroite", show=False),
+        Binding("ctrl+up", "taille('s', 2)", "Fenêtre plus haute", show=False),
+        Binding("ctrl+down", "taille('s', -2)", "Fenêtre plus basse", show=False),
         # Maj+J / Maj+M : onglet précédent / suivant, le Maj+H / Maj+L de LazyVim sur les touches de Divin (K et L
         # majuscules sont déjà le titre précédent / suivant)
         Binding("J,shift+j", "onglet(-1)", "Cours ouvert précédent", show=False),
@@ -1237,15 +1354,23 @@ class LecteurScreen(Screen):
 
     def __init__(self, store, chemin: Path, module=None, chapitre=None, ligne: int | None = None) -> None:
         super().__init__()
-        self.illisible = False
-        self.ligne_depart = ligne        # ouvert depuis la recherche : le curseur va sur la ligne trouvée
-        self.store, self.chemin, self.module, self.chapitre = store, Path(chemin), module, chapitre
-        try:
-            self.source = self.chemin.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as erreur:
-            self.source = f"# Fichier illisible\n\n{erreur}"
-            self.illisible = True        # ce message ne doit jamais être enregistré à la place du fichier
-        self.mots = len(re.findall(r"\w+", "\n".join(_sans_entete(self.source))))
+        self.store = store
+        doc = Document(chemin)
+        doc.module, doc.chapitre = module, chapitre
+        self._courante = Lecture(doc, ligne)
+
+    # ce que la fenêtre où l'on est montre : tout l'écran (état, enregistrement, questionnaire) parle d'elle
+    @property
+    def lecture(self) -> Lecture:
+        return self._courante
+
+    chemin = property(lambda self: self._courante.doc.chemin)
+    source = property(lambda self: self._courante.doc.source,
+                      lambda self, v: setattr(self._courante.doc, "source", v))
+    illisible = property(lambda self: self._courante.doc.illisible)
+    module = property(lambda self: self._courante.doc.module, lambda self, v: setattr(self._courante.doc, "module", v))
+    chapitre = property(lambda self: self._courante.doc.chapitre,
+                        lambda self, v: setattr(self._courante.doc, "chapitre", v))
 
     def compose(self) -> ComposeResult:
         # le nom du fichier, toujours visible en haut quel que soit le défilement (20/12, Divin) : ligne vide, « ▣ nom »
@@ -1255,18 +1380,138 @@ class LecteurScreen(Screen):
         with Horizontal(id="lecteur-corps"):
             with Vertical(id="lecteur-page"):
                 yield Onglets(id="lecteur-nom")
-                yield Lecture(self.source, id="lecture")
+                yield Fenetres(self._courante, id="lecteur-fenetres")
         yield Static("", id="lecteur-etat")
 
     def on_mount(self) -> None:
         self.query_one("#lecteur-corps").styles.height = "1fr"
         # Espace u o : les autres cours masqués, le nom du cours ouvert reste seul (retenu)
         self.query_one(Onglets).autres_visibles = getattr(self.app, "module_panels", {}).get("reader_autres", True)
+        self._arrive()
+        self.lecture.focus()
+
+    def _arrive(self) -> None:
+        """Un cours vient de s'ouvrir dans la fenêtre courante."""
         tampons = self.tampons()
         if not any(t.resolve() == self.chemin.resolve() for t in tampons):
             # au bout, pas à côté de celui qu'on quitte : les noms déjà là ne bougent pas (25/12)
             tampons.append(self.chemin)
-        self.query_one(Lecture).focus()
+
+    # ── les fenêtres (27/12, Divin : « la fonctionnalité de split view comme dans NeoVim ») ─────────────────
+    # Une seule barre d'état et un seul en-tête pour toutes, comme laststatus=3 et la bufferline de sa config.
+    @property
+    def fenetres(self) -> Fenetres:
+        return self.query_one(Fenetres)
+
+    def lectures(self) -> list[Lecture]:
+        return self.fenetres.toutes()
+
+    def documents(self) -> list[Document]:
+        return list(dict.fromkeys(l.doc for l in self.lectures()))
+
+    def devient_courante(self, lecture: Lecture) -> None:
+        if lecture is self._courante or lecture not in self.lectures():
+            return
+        ancienne, self._courante = self._courante, lecture
+        ancienne.refresh()
+        lecture.refresh()
+        self.etat()
+
+    def _va(self, lecture: Lecture) -> None:
+        self.devient_courante(lecture)
+        lecture.focus()
+
+    def propage(self, lecture: Lecture) -> None:
+        for autre in self.lectures():
+            if autre is not lecture and autre.doc is lecture.doc:
+                autre.suis()
+
+    def action_decoupe(self, sens: str) -> bool:
+        nouvelle = self.lecture._copie()
+        if not self.fenetres.coupe(self.lecture, nouvelle, sens):
+            self.app.notify("Pas assez de place pour une fenêtre de plus.", severity="warning", timeout=2)
+            return False
+        self._va(nouvelle)
+        return True
+
+    def action_fenetre(self, cote: str) -> None:
+        lecture = self.lecture
+        voisine = self.fenetres.voisine(lecture, cote, max(0, lecture.curseur - lecture.scroll_offset.y))
+        if voisine is not None:
+            self._va(voisine)
+        elif cote == "j":
+            self.action_explorateur()
+
+    def action_fenetre_suivante(self) -> None:
+        toutes = self.lectures()
+        self._va(toutes[(toutes.index(self.lecture) + 1) % len(toutes)])
+
+    def action_taille(self, sens: str, pas: int) -> None:
+        self.fenetres.agrandit(self.lecture, sens, pas)
+
+    def action_egalise(self) -> None:
+        self.fenetres.egalise()
+
+    def action_menu_fenetres(self) -> None:
+        """Ctrl+W : le menu Espace ouvert directement sur le groupe Fenêtres."""
+        from .ui import WhichKeyScreen, _which_key_entries
+
+        entrees = _which_key_entries(self.app)
+        menu = WhichKeyScreen(next(e[4] for e in entrees if e[0] == "w"))
+        menu.stack.append((entrees, "w"))
+        self.app.push_screen(menu)
+
+    def _montre_ailleurs(self, lecture: Lecture) -> bool:
+        return any(l is not lecture and l.doc is lecture.doc for l in self.lectures())
+
+    def avant_de_changer(self, suite, lecture: Lecture | None = None) -> None:
+        """Comme apres_confirmation, mais ne demande rien si une autre fenêtre garde le document ouvert : rien ne se perd."""
+        lecture = lecture or self.lecture
+        if self._montre_ailleurs(lecture):
+            suite()
+            return
+        if lecture.modifie:
+            self._va(lecture)            # on montre de quoi parle la question
+        self.apres_confirmation(suite)
+
+    def ferme_fenetre(self, lecture: Lecture, suite=None) -> None:
+        def ferme() -> None:
+            self._memorise(lecture)
+            toutes = self.lectures()
+            rang = toutes.index(lecture)
+            if lecture is self.lecture:
+                self._va(toutes[rang - 1] if rang else toutes[1])
+            self.fenetres.retire(lecture)
+            self.etat()
+            if suite is not None:
+                suite()
+
+        self.avant_de_changer(ferme, lecture)
+
+    def action_ferme_fenetre(self) -> None:
+        if len(self.lectures()) > 1:
+            self.ferme_fenetre(self.lecture)
+        else:
+            self.action_quitter()
+
+    def action_fenetre_seule(self) -> None:
+        garde = self.lecture
+
+        def suite() -> None:
+            autres = [l for l in self.lectures() if l is not garde]
+            if autres:
+                self.ferme_fenetre(autres[0], suite)
+            else:
+                self._va(garde)
+
+        suite()
+
+    def suit_renommage(self, ancien: Path, nouveau: Path) -> None:
+        """L'explorateur a renommé un fichier ou un dossier : les documents ouverts suivent, sinon enregistrer recréerait
+        l'ancien fichier à côté du nouveau."""
+        for doc in self.documents():
+            if doc.chemin == ancien or ancien in doc.chemin.parents:
+                doc.chemin = nouveau / doc.chemin.relative_to(ancien) if doc.chemin != ancien else nouveau
 
     # Espace e / f / s / « / » : comme <leader>e, <leader>ff, <leader>sg de LazyVim (20/12, Divin : « des trucs comme
     # dans Neovim, pour ouvrir un explorateur à gauche, pour faire une recherche »)
@@ -1275,32 +1520,44 @@ class LecteurScreen(Screen):
         ("f", "recherche('fichiers')", "Chercher un cours"),
         ("s", "recherche('contenu')", "Chercher dans tous les cours"),
         ("slash", "cherche_ici", "Chercher dans ce cours"),
+        # <leader>- et <leader>| de LazyVim
+        ("minus", "decoupe('s')", "Couper en dessous"),
+        ("vertical_line", "decoupe('v')", "Couper à droite"),
     )
 
     def focus_lecture(self) -> None:
-        self.query_one(Lecture).focus()
+        self.lecture.focus()
 
     def racine(self) -> Path:
         """Le dossier que montrent l'explorateur et la recherche."""
         return Path(getattr(self.store, "notes_root", None) or self.chemin.parent)
 
-    def action_explorateur(self) -> None:
-        """Espace e / Alt+J : l'explorateur flottant, posé sur le cours ouvert."""
+    def _explorateur(self):
         from .explorateur import Explorateur
 
-        self.app.push_screen(Explorateur(self.racine(), self.chemin),
-                             lambda chemin: self._ouvre_resultat((chemin, None)) if chemin else self.query_one(Onglets).refresh())
+        return Explorateur(self.racine(), self.chemin)
+
+    def _recherche(self, onglet: str):
+        from .recherche import RechercheScreen
+
+        return RechercheScreen(self.racine(), onglet)
+
+    def action_explorateur(self) -> None:
+        """Espace e / Alt+J : l'explorateur flottant, posé sur le cours ouvert."""
+        panneau = self._explorateur()
+        self.app.push_screen(panneau, lambda chemin: self._ouvre_resultat((chemin, None), panneau.decoupe) if chemin
+                             else self.etat())
 
     def action_cherche_ici(self) -> None:
-        lecture = self.query_one(Lecture)
+        lecture = self.lecture
         lecture.focus()
         lecture.ouvre_recherche(1)
 
     def etat(self) -> None:
         """Barre d'état façon Aether : marque, mode, nom du cours… à droite mots, pourcentage, touches."""
+        lecture = self.lecture
         try:
             barre = self.query_one("#lecteur-etat", Static)
-            lecture = self.query_one(Lecture)
             self.query_one(Onglets).refresh()        # le ● d'un cours modifié
         except Exception:
             return
@@ -1342,6 +1599,18 @@ class LecteurScreen(Screen):
                 ("o", "ferme_autres", "Fermer les autres cours"),
             ),
         ),
+        # Espace w (et Ctrl+W) : les commandes de fenêtre de NeoVim
+        "w": (
+            "Fenêtres",
+            (
+                ("v", "decoupe('v')", "Couper à droite"),
+                ("s", "decoupe('s')", "Couper en dessous"),
+                ("w", "fenetre_suivante", "Fenêtre suivante"),
+                ("q", "ferme_fenetre", "Fermer cette fenêtre"),
+                ("o", "fenetre_seule", "Garder seulement celle-ci"),
+                ("equals_sign", "egalise", "Toutes à la même taille"),
+            ),
+        ),
         "u": (
             "Interface",
             (
@@ -1367,27 +1636,35 @@ class LecteurScreen(Screen):
     def recolor(self) -> None:
         """Appelé par l'app à chaque changement de thème (p) : le texte du cours est construit avec les couleurs du
         thème d'alors, il faut le reconstruire ; l'en-tête suit."""
-        lecture = self.query_one(Lecture)
-        lecture._reconstruit()
-        self.query_one(Onglets).refresh()
+        for lecture in self.lectures():
+            lecture._reconstruit()
+        self.fenetres.refresh()          # les traits
         self.etat()
 
     def action_carte_cote(self) -> None:
-        self.query_one(Lecture).action_carte_cote()
+        self.lecture.action_carte_cote()
+        self._refait_les_autres()
 
     def action_tableaux_largeur(self) -> None:
-        self.query_one(Lecture).action_tableaux_largeur()
+        self.lecture.action_tableaux_largeur()
+        self._refait_les_autres()
 
     def action_tableaux_style(self) -> None:
-        self.query_one(Lecture).action_tableaux_style()
+        self.lecture.action_tableaux_style()
+        self._refait_les_autres()
+
+    def _refait_les_autres(self) -> None:
+        for lecture in self.lectures():
+            if lecture is not self.lecture:
+                lecture._construit()
 
     def action_editer(self) -> None:
         """e : ÉDITION sur place, la mise en page du lecteur gardée (20/12, Divin)."""
-        self.query_one(Lecture).entre_edition()
+        self.lecture.entre_edition()
 
     def action_inserer(self) -> None:
         """i : INSERTION tout de suite, au début du texte de la ligne du curseur (comme i en ÉDITION)."""
-        lecture = self.query_one(Lecture)
+        lecture = self.lecture
         lecture.entre_edition()
         lecture._instantane()
         lecture.mode = "insertion"
@@ -1404,7 +1681,7 @@ class LecteurScreen(Screen):
             return True
 
     def action_enregistre(self, ecrase: bool = False) -> None:
-        lecture = self.query_one(Lecture)
+        lecture = self.lecture
         if self.illisible:
             self.app.notify("Ce fichier n'a pas pu être lu : rien n'est enregistré, pour ne pas l'écraser.",
                             severity="error", timeout=5)
@@ -1439,7 +1716,7 @@ class LecteurScreen(Screen):
         """Lance `suite` tout de suite s'il n'y a rien à enregistrer ; sinon le panneau d'Aether d'abord : o
         enregistre puis continue, n jette les modifications (retour au fichier enregistré) puis continue, Échap ne
         fait rien."""
-        lecture = self.query_one(Lecture)
+        lecture = self.lecture
         if not lecture.modifie:
             suite()
             return
@@ -1450,38 +1727,47 @@ class LecteurScreen(Screen):
                 if lecture.modifie:          # l'écriture a échoué : on ne sort pas
                     return
             elif choix == "abandonne":
-                lecture.entete, lecture.brut = _decoupe(self.source)
-                lecture.modifie = False
+                lecture.doc.jette()
+                self.propage(lecture)
             else:
                 return
             suite()
 
         self.app.push_screen(ConfirmeModifs(), choisi)
 
+    def apres_tout(self, suite) -> None:
+        """apres_confirmation pour chaque document modifié, l'un après l'autre (tout quitter)."""
+        lecture = next((l for l in self.lectures() if l.modifie), None)
+        if lecture is None:
+            suite()
+            return
+        self._va(lecture)
+        self.apres_confirmation(lambda: self.apres_tout(suite))
+
     def action_recherche(self, onglet: str = "contenu") -> None:
         """Ctrl+K : le panneau Recherche d'Aether sur tous les cours ; le résultat choisi s'ouvre à sa ligne."""
-        from .recherche import RechercheScreen
+        panneau = self._recherche(onglet)
+        self.app.push_screen(panneau, lambda resultat: self._ouvre_resultat(resultat, panneau.decoupe))
 
-        self.app.push_screen(RechercheScreen(self.racine(), onglet), self._ouvre_resultat)
-
-    def _ouvre_resultat(self, resultat) -> None:
-        if not resultat:
+    def _ouvre_resultat(self, resultat, decoupe: str | None = None) -> None:
+        """`decoupe` : choisi avec Ctrl+V / Ctrl+S, il s'ouvre dans une nouvelle fenêtre à droite / en dessous."""
+        if not resultat or (decoupe and not self.action_decoupe(decoupe)):
             return
         chemin, ligne = resultat
-        lecture = self.query_one(Lecture)
+        lecture = self.lecture
         if Path(chemin).resolve() == self.chemin.resolve():
             if ligne is None:
                 self.focus_lecture()
                 return
-            cible = ligne - (len(self.source.splitlines()) - len(lecture.brut))
+            cible = ligne - lecture.doc.frontmatter()
             if lecture.mode != "lecture":
                 lecture.ligne_ed, lecture.col_ed = max(cible, 0), 0
                 lecture._reconstruit()
             else:
-                lecture._place(max((n for n, l in enumerate(lecture.lignes) if 0 <= l.source <= cible), default=0))
+                lecture._place(lecture._rang_de(cible))
             return
 
-        self.apres_confirmation(lambda: self._bascule(Path(chemin), ligne))
+        self.avant_de_changer(lambda: self._bascule(Path(chemin), ligne))
 
     # ── les cours ouverts (en-tête) ──────────────────────────────────────────────────────────────
     def tampons(self) -> list[Path]:
@@ -1490,24 +1776,30 @@ class LecteurScreen(Screen):
             self.app._tampons, self.app._tampons_pos = [], {}
         return self.app._tampons
 
-    def _memorise(self) -> None:
+    def _memorise(self, lecture: Lecture | None = None) -> None:
         """Retient la ligne du curseur (dans le fichier) : on retrouve le cours là où on l'a laissé."""
-        lecture = self.query_one(Lecture)
-        if lecture.lignes:
-            source = lecture.lignes[min(lecture.curseur, len(lecture.lignes) - 1)].source
-            if source >= 0:
-                self.tampons()
-                self.app._tampons_pos[self.chemin.resolve()] = source + len(self.source.splitlines()) - len(lecture.brut)
+        lecture = lecture or self.lecture
+        ligne = lecture.ligne_fichier()
+        if ligne is not None:
+            self.tampons()
+            self.app._tampons_pos[lecture.doc.chemin.resolve()] = ligne
 
-    def _bascule(self, chemin: Path, ligne: int | None = None) -> None:
+    def _bascule(self, chemin: Path, ligne: int | None = None, lecture: Lecture | None = None) -> None:
+        """Ouvre `chemin` dans la fenêtre ; déjà ouvert dans une autre, c'est le même document."""
         from . import cours
 
-        self._memorise()
+        lecture = lecture or self.lecture
+        self._memorise(lecture)
         if ligne is None:
             ligne = getattr(self.app, "_tampons_pos", {}).get(chemin.resolve())
-        module, chapitre = cours.rattache(self.store, chemin)
-        nouveau = type(self)(self.store, chemin, module, chapitre, ligne)
-        self.app.switch_screen(nouveau)
+        doc = next((d for d in self.documents() if d.chemin.resolve() == chemin.resolve()), None)
+        if doc is None:
+            doc = Document(chemin)
+            doc.module, doc.chapitre = cours.rattache(self.store, chemin)
+        lecture.charge(doc, ligne)
+        if lecture is self.lecture:
+            self._arrive()
+        self.etat()
 
     def _rang(self) -> int:
         return next((n for n, t in enumerate(self.tampons()) if t.resolve() == self.chemin.resolve()), 0)
@@ -1516,14 +1808,15 @@ class LecteurScreen(Screen):
         tampons = self.tampons()
         if len(tampons) > 1:
             cible = tampons[(self._rang() + pas) % len(tampons)]
-            self.apres_confirmation(lambda: self._bascule(cible))
+            self.avant_de_changer(lambda: self._bascule(cible))
 
     def ferme_onglet(self, chemin: Path) -> None:
         tampons = self.tampons()
         rang = next((n for n, t in enumerate(tampons) if t.resolve() == chemin.resolve()), None)
         if rang is None:
             return
-        if chemin.resolve() != self.chemin.resolve():
+        montrent = [l for l in self.lectures() if l.doc.chemin.resolve() == chemin.resolve()]
+        if not montrent:
             del tampons[rang]
             self.query_one(Onglets).refresh()
             return
@@ -1531,22 +1824,30 @@ class LecteurScreen(Screen):
         def ferme() -> None:
             del tampons[rang]
             if tampons:
-                # comme NeoVim : on passe à l'onglet voisin (celui de gauche s'il n'y en a plus à droite)
-                self._bascule(tampons[min(rang, len(tampons) - 1)])
+                # comme NeoVim : on passe à l'onglet voisin (celui de gauche s'il n'y en a plus à droite) ; les fenêtres
+                # restent en place
+                for lecture in montrent:
+                    self._bascule(tampons[min(rang, len(tampons) - 1)], lecture=lecture)
             else:
                 self.app.pop_screen()
 
+        self._va(montrent[0] if self.lecture not in montrent else self.lecture)
         self.apres_confirmation(ferme)
 
     def action_ferme_onglet(self) -> None:
         self.ferme_onglet(self.chemin)
 
     def action_ferme_autres(self) -> None:
-        self.tampons()[:] = [self.chemin]
+        montres = {d.chemin.resolve() for d in self.documents()}
+        self.tampons()[:] = [t for t in self.tampons() if t.resolve() in montres]
         self.query_one(Onglets).refresh()
 
     def action_quitter(self) -> None:
-        self.apres_confirmation(self._quitte)
+        # plusieurs fenêtres : q ferme celle où l'on est (:q) ; la dernière quitte le cours
+        if len(self.lectures()) > 1:
+            self.ferme_fenetre(self.lecture)
+        else:
+            self.apres_confirmation(self._quitte)
 
     def _quitte(self) -> None:
         from . import cours
@@ -1559,4 +1860,4 @@ class LecteurScreen(Screen):
             self.app.notify("Pas de « Question de vérification » dans ce cours : pas de questionnaire.", timeout=3)
 
     def action_quitter_sans_quiz(self) -> None:
-        self.apres_confirmation(self.app.pop_screen)
+        self.apres_tout(self.app.pop_screen)

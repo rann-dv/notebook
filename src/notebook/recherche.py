@@ -68,6 +68,7 @@ class RechercheScreen(ModalScreen[tuple[Path, int] | None]):
         self.racine = Path(racine)
         self.onglet = onglet
         self.texte = ""
+        self.decoupe: str | None = None          # Ctrl+V / Ctrl+S : ouvrir dans une nouvelle fenêtre (27/12)
         self.choix = 0
         self.haut = 0
         # tout le texte des cours chargé une fois (1,2 Mo pour 160 cours) : la recherche suit alors chaque lettre
@@ -288,12 +289,13 @@ class RechercheScreen(ModalScreen[tuple[Path, int] | None]):
             self.choix = min(self.choix + 1, max(len(self.resultats) - 1, 0))
         elif touche in ("up", "ctrl+p", "ctrl+k"):
             self.choix = max(self.choix - 1, 0)
-        elif touche == "enter":
+        elif touche in ("enter", "ctrl+v", "ctrl+s"):
             # arrêtée AVANT de fermer : sinon cette Entrée filait jusqu'au lecteur ouvert et y repliait le titre
             event.stop()
             event.prevent_default()
             if self.resultats:
                 chemin, n, _, _ = self.resultats[self.choix]
+                self.decoupe = {"ctrl+v": "v", "ctrl+s": "s"}.get(touche)
                 self.dismiss((chemin, n))
             return
         elif touche == "backspace":
