@@ -76,7 +76,23 @@ def _dans(chemin: Path) -> list[Path]:
     return [e for e in essais if e.is_file()]
 
 
-def trouve(lien: Lien, note: Path, racine: Path) -> Path | None:
+MAX_INDEX = 50_000              # « nb ~ » : au-delà, on ne tient plus la liste de tout le disque
+
+
+def index(racine: Path) -> list[tuple[str, Path]]:
+    """(« /dossier/fichier » mis à plat, chemin) de tout ce que contient le coffre."""
+    trouves = []
+    for dossier, sous, noms in os.walk(racine):
+        sous[:] = sorted(d for d in sous if not d.startswith(".") and d not in IGNORES)
+        relatif = os.path.relpath(dossier, racine)
+        prefixe = "/" if relatif == "." else f"/{relatif}/"
+        trouves += [(_plat(prefixe + nom), Path(dossier) / nom) for nom in noms if not nom.startswith(".")]
+        if len(trouves) >= MAX_INDEX:
+            break
+    return trouves
+
+
+def trouve(lien: Lien, note: Path, racine: Path, fichiers: list[tuple[str, Path]] | None = None) -> Path | None:
     """Le fichier que vise le lien (la note elle-même pour « #titre »), ou None."""
     note = Path(note)
     nom = lien.cible.partition("#")[0].strip()
@@ -94,13 +110,7 @@ def trouve(lien: Lien, note: Path, racine: Path) -> Path | None:
         return None
     # [[nom]] ou [[dossier/nom]] : partout dans le coffre ; le plus proche de la racine d'abord, comme Obsidian
     fins = {_plat("/" + nom + suffixe) for suffixe in ("", *NOTES)}
-    candidats = []
-    for dossier, sous, noms in os.walk(racine):
-        sous[:] = [d for d in sous if not d.startswith(".") and d not in IGNORES]
-        relatif = "/" + os.path.relpath(dossier, racine).removeprefix(".").strip("/")
-        for fichier in noms:
-            if any(_plat(f"{relatif}/{fichier}").endswith(fin) for fin in fins):
-                candidats.append(Path(dossier) / fichier)
+    candidats = [c for plat, c in (index(racine) if fichiers is None else fichiers) if plat.endswith(tuple(fins))]
     return min(candidats, key=lambda c: (c.parent != note.parent, len(c.parts), str(c)), default=None)
 
 
@@ -124,3 +134,39 @@ def ligne_titre(lien: Lien, lignes: list[str]) -> int | None:
         elif not code and (m := re.match(r"#{1,6}\s+(.+)", ligne)) and _titre(m.group(1)) == _titre(ancre):
             return n
     return None
+
+
+# ── compléter [[ ──────────────────────────────────────────────────────────────────────────────
+OUVERT = re.compile(r"\[\[([^\[\]|]*)$")
+
+
+def _sans_accents(texte: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", texte.casefold()) if not unicodedata.combining(c))
+
+
+def noms(racine: Path) -> list[str]:
+    """Ce qu'on écrit entre [[ ]] pour chaque note : son nom, ou son chemin si deux notes portent le même."""
+    notes = [c for _, c in index(racine) if c.suffix.lower() in NOTES]
+    compte: dict[str, int] = {}
+    for c in notes:
+        compte[_plat(c.stem)] = compte.get(_plat(c.stem), 0) + 1
+    return [c.stem if compte[_plat(c.stem)] == 1 else str(c.relative_to(racine).with_suffix("")) for c in notes]
+
+
+def propose(tape: str, choix: list[str], limite: int = 6) -> list[str]:
+    """Ceux qui contiennent tous les mots tapés, sans tenir compte des accents ; d'abord ceux qui commencent pareil."""
+    mots, debut = _sans_accents(tape).split(), _sans_accents(tape).strip()
+    retenus = [(c, plat) for c, plat in ((c, _sans_accents(c)) for c in choix) if all(m in plat for m in mots)]
+    retenus.sort(key=lambda x: (not x[1].startswith(debut), debut not in x[1], x[1]))
+    return [c for c, _ in retenus[:limite]]
+
+
+def titres(lignes: list[str]) -> list[str]:
+    trouves, code = [], False
+    for ligne in lignes:
+        if ligne.lstrip().startswith(("```", "~~~")):
+            code = not code
+        elif not code and (m := re.match(r"#{1,6}\s+(.+?)\s*#*$", ligne)):
+            # Obsidian écrit le titre sans ce qui casserait le lien
+            trouves.append(re.sub(r"[\[\]|#^]+", " ", m.group(1)).strip())
+    return list(dict.fromkeys(trouves))

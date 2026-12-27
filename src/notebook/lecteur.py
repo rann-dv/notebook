@@ -1267,6 +1267,19 @@ class Lecture(Edition, ScrollView, can_focus=True):
             event.prevent_default()
             self.screen.action_enregistre()
             return
+        menu = self._menu() if self.mode == "insertion" else None
+        if menu is not None and menu.choices and touche in ("down", "up", "ctrl+n", "ctrl+p", "enter", "tab", "ctrl+y"):
+            event.stop()
+            event.prevent_default()
+            if touche in ("enter", "tab", "ctrl+y"):
+                self._accepte_lien(menu.current)
+                menu.close()
+            else:
+                menu.move(1 if touche in ("down", "ctrl+n") else -1)
+            return
+        if menu is not None:
+            # après l'image : la place du curseur à l'écran n'est connue qu'une fois la ligne redessinée
+            self.call_after_refresh(self._propose_liens)
         if self.mode == "insertion" and self._frappe is not None:
             self._frappe.append((touche, car))
         traite = {"insertion": self._touche_insertion, "visuel": self._touche_visuel}.get(
@@ -1283,6 +1296,69 @@ class Lecture(Edition, ScrollView, can_focus=True):
             self._borne()
             self._reconstruit()
         self.screen.propage(self)
+
+    # ── compléter [[ (27/12, Divin) : le menu de la saisie de lgb, mêmes touches ; après un #, les titres de la note visée ──
+    def _menu(self):
+        from .ui import CompletionMenu
+
+        return next(iter(self.screen.query(CompletionMenu)), None)
+
+    def _tape_lien(self) -> str | None:
+        """Ce qui est écrit depuis le [[ encore ouvert, ou None."""
+        from .liens import OUVERT
+
+        m = OUVERT.search(self.brut[self.ligne_ed][:self.col_ed]) if self.mode == "insertion" else None
+        return m.group(1) if m else None
+
+    def _propose_liens(self) -> None:
+        from . import liens
+
+        menu, tape = self._menu(), self._tape_lien()
+        if menu is None:
+            return
+        if tape is None or not self.has_focus or not getattr(self.app, "module_panels", {}).get("completion", True):
+            menu.close()
+            return
+        note, diese, titre = tape.partition("#")
+        ecran = self.screen
+        coffre = liens.coffre(self.doc.chemin, ecran.racine())
+        if diese:
+            visee = liens.trouve(liens.Lien(0, 0, "", note, True), self.doc.chemin, coffre)
+            try:
+                lignes = self.brut if visee == self.doc.chemin else \
+                    visee.read_text(encoding="utf-8", errors="replace").splitlines() if visee else []
+            except OSError:
+                lignes = []
+            choix = [f"{note}#{t}" for t in liens.propose(titre, liens.titres(lignes))]
+        else:
+            # la liste se relit à l'ouverture du menu, pas à chaque lettre
+            if not menu.choices or getattr(self, "_noms_liens", (None,))[0] != coffre:
+                self._noms_liens = (coffre, liens.noms(coffre))
+            choix = liens.propose(tape, self._noms_liens[1])
+        if not choix or self._pos is None:
+            menu.close()
+            return
+        x = self.region.x + self._retrait + self._pos[1] - len(tape)
+        menu.show(choix, max(x, self.region.x), self.region.y + self._pos[0] - self.scroll_offset.y)
+
+    def _accepte_lien(self, choix: str) -> None:
+        tape, ligne = self._tape_lien(), self.brut[self.ligne_ed]
+        if tape is None:
+            return
+        fin = "" if ligne.startswith("]]", self.col_ed) else "]]"
+        debut = self.col_ed - len(tape)
+        self.brut[self.ligne_ed] = ligne[:debut] + choix + fin + ligne[self.col_ed:]
+        self.col_ed = debut + len(choix) + 2                  # après les ]]
+        if self._frappe is not None:                          # « . » récrit le lien entier
+            self._frappe += [("backspace", None)] * len(tape) + [("coller", choix + fin)]
+        self._touche_change()
+        self._borne()
+        self._reconstruit()
+        self.screen.propage(self)
+
+    def on_blur(self) -> None:
+        if self.is_mounted and (menu := self._menu()) is not None:
+            menu.close()
 
     # ── la souris (27/12, Divin) : cliquer pose le curseur, glisser sélectionne (VISUEL), double-clic : le mot,
     # triple : la ligne. Le même mode que v, donc y, d, Espace… s'appliquent ensuite.
@@ -1319,6 +1395,7 @@ class Lecture(Edition, ScrollView, can_focus=True):
         if ou is None:
             return
         self._attente, self._frappe, self._voulue = [], None, None
+        self.call_after_refresh(self._propose_liens)          # le curseur a quitté le [[ : le menu se ferme
         if self.mode == "visuel":
             self._sors_visuel()
             self._rend_lecture()
@@ -1590,11 +1667,14 @@ class LecteurScreen(Screen):
         # colonne 7, ligne vide, comme l'en-tête d'Aether
         from textual.containers import Horizontal, Vertical
 
+        from .ui import CompletionMenu
+
         with Horizontal(id="lecteur-corps"):
             with Vertical(id="lecteur-page"):
                 yield Onglets(id="lecteur-nom")
                 yield Fenetres(self._courante, id="lecteur-fenetres")
         yield Static("", id="lecteur-etat")
+        yield CompletionMenu()
 
     def on_mount(self) -> None:
         self.query_one("#lecteur-corps").styles.height = "1fr"
