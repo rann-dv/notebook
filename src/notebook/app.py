@@ -129,7 +129,7 @@ def _en_notes(texte: str) -> str:
     for cours, note in (("Cours ouvert précédent", "Note précédente"), ("Cours ouvert suivant", "Note suivante"),
                         ("Cours ouverts", "Notes ouvertes"), ("Autres cours ouverts", "Autres notes ouvertes"),
                         ("les autres cours", "les autres notes"), ("tous les cours", "toutes les notes"),
-                        ("des cours", "des notes"), ("un cours", "une note"), ("ce cours", "cette note"),
+                        ("des cours", "des notes"), ("un cours", "une note"), ("vers ce cours", "vers cette note"), ("ce cours", "cette note"),
                         ("Quitter → questionnaire", "Fermer la note")):
         texte = texte.replace(cours, note)
     return texte

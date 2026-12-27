@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import unquote
 
-from .recherche import IGNORES
+from .recherche import IGNORES, fichiers_md
 
 NOTES = (".md", ".markdown", ".txt")
 _CODE = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)")
@@ -168,5 +168,44 @@ def titres(lignes: list[str]) -> list[str]:
             code = not code
         elif not code and (m := re.match(r"#{1,6}\s+(.+?)\s*#*$", ligne)):
             # Obsidian écrit le titre sans ce qui casserait le lien
-            trouves.append(re.sub(r"[\[\]|#^]+", " ", m.group(1)).strip())
+            trouves.append(" ".join(re.sub(r"[\[\]|#^]+", " ", m.group(1)).split()))
     return list(dict.fromkeys(trouves))
+
+
+# ── qui pointe où ─────────────────────────────────────────────────────────────────────────────
+def liens_du_texte(texte: str):
+    """(numéro de ligne, lien) hors des blocs de code, frontmatter compris : Obsidian y met aussi des liens."""
+    code = False
+    for n, ligne in enumerate(texte.splitlines()):
+        if ligne.lstrip().startswith(("```", "~~~")):
+            code = not code
+        elif not code and ("](" in ligne or "[[" in ligne):
+            for lien in liens(ligne):
+                yield n, lien
+
+
+def _dernier(lien: Lien) -> str:
+    nom = lien.cible.partition("#")[0].strip()
+    return _plat((nom if lien.wiki else unquote(nom)).rstrip("/").rpartition("/")[2])
+
+
+def vers(cible: Path, racine: Path) -> list[tuple[Path, int, Lien, Path]]:
+    """(note, ligne, lien, fichier visé) de chaque lien du coffre qui mène à `cible`, ou dans ce dossier."""
+    fichiers, cible = index(racine), Path(cible).resolve()
+    vises = [c for _, c in fichiers if c.resolve() == cible or cible in c.resolve().parents]
+    # seuls les liens qui portent un de ces noms sont suivis pour de vrai : chercher chaque lien du coffre serait long
+    portes = {_plat(nom) for c in vises for nom in (c.name, c.stem)}
+    reels = {c.resolve() for c in vises}
+    trouves = []
+    for note in fichiers_md(racine)[0]:
+        try:
+            texte = note.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for n, lien in liens_du_texte(texte):
+            if est_adresse(lien.cible) or _dernier(lien) not in portes:
+                continue
+            ou = trouve(lien, note, racine, fichiers)
+            if ou is not None and ou.resolve() in reels:
+                trouves.append((note, n, lien, ou))
+    return trouves

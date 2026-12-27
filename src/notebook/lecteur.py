@@ -1880,6 +1880,7 @@ class LecteurScreen(Screen):
         ("r", "remplace_ici", "Chercher et remplacer"),
         ("o", "ouvre_lien", "Ouvrir le lien"),
         ("x", "coche", "Cocher / décocher la case"),
+        ("l", "liens_entrants", "Liens vers ce cours"),
         # <leader>- et <leader>| de LazyVim
         ("minus", "decoupe('s')", "Couper en dessous"),
         ("vertical_line", "decoupe('v')", "Couper à droite"),
@@ -1979,6 +1980,21 @@ class LecteurScreen(Screen):
                 self._bascule(cible, ligne)
 
         va() if ici else self.avant_de_changer(va)
+
+    def action_liens_entrants(self) -> None:
+        from . import liens
+        from .recherche import LiensEntrants
+
+        coffre = liens.coffre(self.chemin, self.racine())
+        panneau = LiensEntrants(coffre, [l for l in liens.vers(self.chemin, coffre) if l[0].resolve() != self.chemin.resolve()])
+        depart = (self.chemin, self.lecture.ligne_fichier())
+
+        def choisi(resultat) -> None:
+            if resultat:
+                self._chemin_retour().append(depart)         # Ctrl+O en revient, comme d'un lien suivi
+                self._ouvre_resultat(resultat, panneau.decoupe)
+
+        self.app.push_screen(panneau, choisi)
 
     def _chemin_retour(self) -> list:
         if not hasattr(self.app, "_retours"):

@@ -62,6 +62,9 @@ class RechercheScreen(ModalScreen[tuple[Path, int] | None]):
     ]
 
     MOTS = {"invite": "Chercher un cours...", "taper": "Taper pour chercher un cours...", "aucun": "Aucun cours trouvé"}
+    TITRE, INVITE = "Recherche", "Chercher dans le contenu..."
+    TAPER, RIEN = "Taper pour chercher dans le contenu...", "Aucun résultat"
+    ONGLETS = True
 
     def __init__(self, racine: Path, onglet: str = "contenu") -> None:
         super().__init__()
@@ -175,18 +178,20 @@ class RechercheScreen(ModalScreen[tuple[Path, int] | None]):
 
         lignes = [
             ligne(),
-            ligne(("  ", fond), ("Recherche", _t("bold $primary on $bg")), (" " * max(1, largeur - 11 - 5), fond),
+            ligne(("  ", fond), (self.TITRE, _t("bold $primary on $bg")),
+                  (" " * max(1, largeur - len(self.TITRE) - 7), fond),
                   ("esc", muted)),
             ligne(), ligne(),
         ]
         actif = _t("bold $primary on $bg")
         fichiers, contenu = (actif, muted) if fichiers_ else (muted, actif)
-        lignes.append(ligne(("   ← ", muted), ("Fichiers", fichiers), (" | ", muted), ("Contenu", contenu), (" →", muted)))
+        lignes.append(ligne(("   ← ", muted), ("Fichiers", fichiers), (" | ", muted), ("Contenu", contenu), (" →", muted))
+                      if self.ONGLETS else ligne())
         lignes.append(ligne())
         if self.texte:
             lignes.append(ligne(("   ", fond), (self.texte, _t("$text on $bg")), ("█", primary)))
         else:
-            invite = self.MOTS["invite"] if fichiers_ else "Chercher dans le contenu..."
+            invite = self.MOTS["invite"] if fichiers_ else self.INVITE
             lignes.append(ligne(("   " + invite, muted)))
         lignes.append(ligne(("  ", fond), ("─" * (largeur - 4), muted)))
         zone = hauteur - len(lignes) - 2          # le compteur et une ligne vide en bas
@@ -206,14 +211,13 @@ class RechercheScreen(ModalScreen[tuple[Path, int] | None]):
                 apercu = self._apercu(largeur - gauche - 4, zone)
             else:
                 apercu = [Text(" Aperçu", style=_t("$muted")), Text(""),
-                          Text(" Taper pour chercher dans le contenu..." if not self.texte else " Aucun résultat",
-                               style=_t("$muted"))]
+                          Text(" " + (self.TAPER if not self.texte else self.RIEN), style=_t("$muted"))]
             for k in range(zone):
                 n = self.haut + k
                 if n < len(self.resultats):
                     liste = self._resultat(self.resultats[n], gauche - 2, n == self.choix)
                 elif k == 0 and not self.resultats:
-                    liste = Text(" Taper pour chercher dans le contenu..." if not self.texte else " Aucun résultat",
+                    liste = Text(" " + (self.TAPER if not self.texte else self.RIEN),
                                  style=_t("$muted on $bg"))
                 else:
                     liste = Text("")
@@ -314,3 +318,21 @@ class RechercheScreen(ModalScreen[tuple[Path, int] | None]):
 
     def action_ferme(self) -> None:
         self.dismiss(None)
+
+
+class LiensEntrants(RechercheScreen):
+    """Les liens qui mènent à la note ouverte (27/12, Divin) : le panneau Recherche, déjà rempli ; taper le filtre."""
+
+    TITRE, INVITE, TAPER, RIEN = "Liens vers cette note", "Filtrer...", "Aucune note ne pointe ici.", "Aucun résultat"
+    ONGLETS = False
+
+    def __init__(self, racine: Path, entrants) -> None:
+        self.entrants = [(note, n, lien.debut, lien.fin) for note, n, lien, _ in entrants]
+        super().__init__(racine)
+
+    def _cherche(self) -> None:
+        self.onglet = "contenu"              # ← → et Tab n'ont rien à changer ici
+        motif, lignes = self._motif(), dict(self.fichiers)
+        self.resultats = [r for r in self.entrants if r[0] in lignes and r[1] < len(lignes[r[0]])
+                          and (motif is None or motif.search(r[0].stem) or motif.search(lignes[r[0]][r[1]]))]
+        self.choix = self.haut = 0
