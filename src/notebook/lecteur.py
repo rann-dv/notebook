@@ -1095,9 +1095,9 @@ class Lecture(ScrollView, can_focus=True):
         if ou is not None:
             self.ligne_ed, self.col_ed = ou
 
-    def _colle(self, ligne: int, col: int) -> int:
-        """Insère le presse-papiers dans la ligne ; rend la colonne où il finit."""
-        b, morceaux = self.brut, list(self._presse)
+    def _colle(self, ligne: int, col: int, morceaux: list[str] | None = None) -> int:
+        """Insère `morceaux` (par défaut ce que d / y ont pris) dans la ligne ; rend la colonne où il finit."""
+        b, morceaux = self.brut, list(self._presse if morceaux is None else morceaux)
         avant, apres = b[ligne][:col], b[ligne][col:]
         morceaux[0] = avant + morceaux[0]
         fin = len(morceaux[-1])
@@ -1105,6 +1105,40 @@ class Lecture(ScrollView, can_focus=True):
         b[ligne:ligne + 1] = morceaux
         self.ligne_ed = ligne + len(morceaux) - 1
         return fin
+
+    def on_paste(self, event) -> None:
+        """Ctrl+Maj+V, ou le clic du milieu : le texte d'une autre appli. En INSERTION au curseur, en ÉDITION après lui
+        (comme p), en VISUEL à la place de la sélection."""
+        event.stop()
+        event.prevent_default()
+        texte = event.text.replace("\r\n", "\n").replace("\r", "\n")
+        # un copier depuis un terminal ou un PDF traîne des caractères de contrôle invisibles : pas dans la note
+        texte = "".join(c for c in texte if c in "\n\t" or c.isprintable() or c in "\u200d\ufe0f\u00a0\u202f\u2009")
+        if not texte:
+            return
+        if self.recherche and not self.recherche["fixee"]:
+            self.recherche["texte"] += texte.split("\n")[0]
+            self._trouve()
+            return
+        if self.mode == "lecture":
+            self.app.notify("Rien n'est collé en LECTURE : i pour écrire, puis colle.", severity="warning", timeout=3)
+            return
+        self._instantane()
+        if self.mode == "visuel":
+            if self._par_lignes:
+                texte = texte.removesuffix("\n")
+            self._retire_selection()
+            self._sors_visuel()
+            col = self.col_ed
+        else:
+            self._borne()
+            col = min(self.col_ed + (self.mode == "edition"), len(self.brut[self.ligne_ed]))
+        fin = self._colle(self.ligne_ed, col, texte.split("\n"))
+        self.col_ed = fin if self.mode == "insertion" else max(fin - 1, 0)
+        self._touche_change()
+        self._borne()
+        self._reconstruit()
+        self.screen.propage(self)
 
     def _retire_selection(self) -> None:
         (l1, c1), (l2, c2) = self._bornes_visuel()
