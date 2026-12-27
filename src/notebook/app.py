@@ -321,12 +321,11 @@ class AccueilNotebook(ScreenCursor, Screen):
         ("o", "\uf07c", "Ouvrir un dossier", "dossier"),
         ("c", "\uf02d", "Cours du logbook", "cours"),
         ("p", "\U000f03d8", "Thèmes", "themes"),
-        ("?", "\uf11c", "Raccourcis", "raccourcis"),
         ("q", "\U000f0a48", "Quitter", "quit"),
     )
     BINDINGS = [
-        # p et ? sont déjà à l'app, partout
-        *(Binding(touche, action, nom) for touche, _i, nom, action in MENU if touche not in "p?"),
+        # p est déjà à l'app, partout ; ? et Espace ouvrent le menu des touches (which-key), sans ligne ici (27/12, Divin)
+        *(Binding(touche, action, nom) for touche, _i, nom, action in MENU if touche != "p"),
         Binding("s", "chercher('contenu')", "Chercher dans toutes les notes"),
         *(Binding(str(n), f"recente({n})", "", show=False) for n in range(1, RECENTES + 1)),
         Binding("k,up", "bouge(-1)", show=False),
@@ -421,9 +420,6 @@ class AccueilNotebook(ScreenCursor, Screen):
 
     def action_themes(self) -> None:
         self.app.action_choose_theme()
-
-    def action_raccourcis(self) -> None:
-        self.app.action_which_key()
 
     def action_quit(self) -> None:
         self.app.exit()
