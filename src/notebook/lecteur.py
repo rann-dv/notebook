@@ -31,6 +31,7 @@ from textual.strip import Strip
 from textual.widgets import Static
 from textual.widget import Widget
 
+from . import recuperation
 from .fenetres import Fenetres
 from .themes import couleur as _t
 
@@ -277,6 +278,11 @@ class Document:
         """Le texte tel qu'il est enregistré."""
         self.entete, self.brut = _decoupe(self.source)
         self.modifie = False
+        self.copie_prevue = False        # une copie de secours va s'écrire (recuperation.py)
+
+    def texte(self) -> str:
+        """Le fichier tel qu'il sera écrit : frontmatter intact, puis le corps."""
+        return self.entete + "\n".join(self.brut) + ("\n" if self.fin_ligne else "")
 
     def frontmatter(self) -> int:
         """Lignes du fichier cachées avant la première ligne de `brut`."""
@@ -914,8 +920,7 @@ class Lecture(ScrollView, can_focus=True):
     # supprimer, coller), INSERTION = écrire ; Échap remonte d'un cran : insertion → édition → lecture.
 
     def texte(self) -> str:
-        """Le fichier tel qu'il sera écrit : frontmatter intact, puis le corps."""
-        return self.entete + "\n".join(self.brut) + ("\n" if self.fin_ligne else "")
+        return self.doc.texte()
 
     def entre_edition(self) -> None:
         if not self.brut:
@@ -1443,7 +1448,7 @@ class Lecture(ScrollView, can_focus=True):
         return round(100 * self.curseur / (len(self.lignes) - 1))
 
 
-class ConfirmeModifs(ModalScreen[str | None]):
+class PanneauQuestion(ModalScreen[str | None]):
     """Le panneau « Unsaved Changes » d'Aether, relevé au caractère près (20/12, Divin : « le même panneau ») : 50
     colonnes sur 11 lignes, centré, sans cadre, sur le fond de la page ; derrière, la page voilée. Titre en haut à
     gauche en gras primary, puis centrés : l'alerte en gras warning, la question en texte, les touches en italique
@@ -1455,8 +1460,13 @@ class ConfirmeModifs(ModalScreen[str | None]):
         Binding("escape", "choix('')", "Annuler", show=False),
     ]
 
+    TITRE = "Modifications non enregistrées"
+    ALERTE = "Tu as des modifications non enregistrées !"
+    QUESTION = "Les enregistrer avant de sortir ?"
+    TOUCHES = "o: Enregistrer  |  n: Jeter  |  Échap: Annuler"
+
     DEFAULT_CSS = """
-    ConfirmeModifs { align: center middle; background: $lb-veil 60%; }
+    PanneauQuestion { align: center middle; background: $lb-veil 60%; }
     #confirme-modifs { width: 50; height: 11; background: $lb-bg; }
     """
 
@@ -1466,14 +1476,14 @@ class ConfirmeModifs(ModalScreen[str | None]):
 
         lignes = [
             Text(""),
-            Text("  Modifications non enregistrées", style=_t("bold $primary")),
+            Text("  " + self.TITRE, style=_t("bold $primary")),
             Text(""),
             Text(""),
-            centre("Tu as des modifications non enregistrées !", "bold $warning"),
+            centre(self.ALERTE, "bold $warning"),
             Text(""),
-            centre("Les enregistrer avant de sortir ?", "$text"),
+            centre(self.QUESTION, "$text"),
             Text(""),
-            centre("o: Enregistrer  |  n: Jeter  |  Échap: Annuler", "italic $muted"),
+            centre(self.TOUCHES, "italic $muted"),
         ]
         yield Static(Text("\n").join(lignes), id="confirme-modifs")
 
@@ -1489,6 +1499,22 @@ class ConfirmeModifs(ModalScreen[str | None]):
 
     def action_choix(self, choix: str) -> None:
         self.dismiss(choix or None)
+
+
+class ConfirmeModifs(PanneauQuestion):
+    """Sortir avec des modifications."""
+
+
+class Recuperation(PanneauQuestion):
+    """Une copie est restée d'un arrêt brutal (recuperation.py)."""
+
+    TITRE = "Modifications retrouvées"
+    ALERTE = "Cette note n'avait pas été enregistrée."
+    TOUCHES = "o: Reprendre  |  n: Jeter  |  Échap: Plus tard"
+
+    def __init__(self, quand: float) -> None:
+        super().__init__()
+        self.QUESTION = time.strftime("Reprendre le texte du %d/%m à %H:%M ?", time.localtime(quand))
 
 
 class Onglets(Widget):
@@ -1635,6 +1661,65 @@ class LecteurScreen(Screen):
         self.query_one(Onglets).autres_visibles = getattr(self.app, "module_panels", {}).get("reader_autres", True)
         self._arrive()
         self.lecture.focus()
+        self.call_after_refresh(self._propose_copie, self.lecture)
+
+    # ── copie de secours (recuperation.py) ─────────────────────────────────────────────────────
+    def _prevoit_copie(self, doc: Document) -> None:
+        """Dans deux secondes, une seule fois même si la frappe continue : attendre une pause ne garderait rien d'une
+        longue phrase écrite d'un trait."""
+        if not doc.copie_prevue:
+            doc.copie_prevue = True
+            self.set_timer(2, lambda: self._ecrit_copie(doc))
+
+    def _ecrit_copie(self, doc: Document) -> None:
+        if not doc.copie_prevue:
+            return                       # enregistré ou jeté entre-temps
+        doc.copie_prevue = False
+        if doc.modifie and not doc.illisible:
+            try:
+                recuperation.garde(doc.chemin, doc.source, doc.texte())
+            except OSError as erreur:
+                self.app.notify(f"Pas de copie de secours : {erreur}", severity="warning", timeout=4)
+
+    def _oublie_copie(self, doc: Document) -> None:
+        doc.copie_prevue = False
+        recuperation.efface(doc.chemin)
+
+    def _propose_copie(self, lecture: Lecture) -> None:
+        doc = lecture.doc
+        if doc.illisible or doc.modifie:
+            return
+        copie, ailleurs = recuperation.pour(doc.chemin)
+        if ailleurs:
+            self.app.notify("Cette note a des modifications non enregistrées dans une autre fenêtre (nb ou lgb).",
+                            severity="warning", timeout=6)
+        if copie is None:
+            return
+        if copie["texte"] == doc.source:
+            recuperation.oublie(copie)
+            return
+
+        def choisi(choix: str | None) -> None:
+            if choix == "abandonne":
+                recuperation.oublie(copie)
+            elif choix == "enregistre":
+                lecture._instantane()                # u revient au fichier enregistré
+                doc.entete, doc.brut = _decoupe(copie["texte"])
+                # si la note a changé depuis (Syncthing), Ctrl+S le verra et demandera avant d'écraser
+                doc.source = copie["source"]
+                doc.fin_ligne = copie["texte"].endswith("\n")
+                doc.modifie = True
+                try:
+                    recuperation.garde(doc.chemin, doc.source, doc.texte())
+                except OSError:
+                    pass                             # l'ancienne copie reste
+                else:
+                    recuperation.oublie(copie)
+                lecture._borne()
+                lecture._reconstruit()
+                self.propage(lecture)
+
+        self.app.push_screen(Recuperation(copie["quand"]), choisi)
 
     def _arrive(self) -> None:
         """Un cours vient de s'ouvrir dans la fenêtre courante."""
@@ -1668,6 +1753,8 @@ class LecteurScreen(Screen):
         lecture.focus()
 
     def propage(self, lecture: Lecture) -> None:
+        if lecture.modifie:
+            self._prevoit_copie(lecture.doc)
         for autre in self.lectures():
             if autre is not lecture and autre.doc is lecture.doc:
                 autre.suis()
@@ -1757,7 +1844,10 @@ class LecteurScreen(Screen):
         l'ancien fichier à côté du nouveau."""
         for doc in self.documents():
             if doc.chemin == ancien or ancien in doc.chemin.parents:
+                self._oublie_copie(doc)
                 doc.chemin = nouveau / doc.chemin.relative_to(ancien) if doc.chemin != ancien else nouveau
+                if doc.modifie:
+                    self._prevoit_copie(doc)
 
     # Espace e / f / s / « / » : comme <leader>e, <leader>ff, <leader>sg de LazyVim (20/12, Divin : « des trucs comme
     # dans Neovim, pour ouvrir un explorateur à gauche, pour faire une recherche »)
@@ -1957,6 +2047,7 @@ class LecteurScreen(Screen):
             return
         self.source = texte
         lecture.modifie = False
+        self._oublie_copie(lecture.doc)
         self.etat()
         self.app.notify("Enregistré.", timeout=2)
 
@@ -1976,6 +2067,7 @@ class LecteurScreen(Screen):
                     return
             elif choix == "abandonne":
                 lecture.doc.jette()
+                self._oublie_copie(lecture.doc)
                 self.propage(lecture)
             else:
                 return
@@ -2041,13 +2133,16 @@ class LecteurScreen(Screen):
         if ligne is None:
             ligne = getattr(self.app, "_tampons_pos", {}).get(chemin.resolve())
         doc = next((d for d in self.documents() if d.chemin.resolve() == chemin.resolve()), None)
-        if doc is None:
+        neuf = doc is None
+        if neuf:
             doc = Document(chemin)
             doc.module, doc.chapitre = cours.rattache(self.store, chemin)
         lecture.charge(doc, ligne)
         if lecture is self.lecture:
             self._arrive()
         self.etat()
+        if neuf:
+            self._propose_copie(lecture)
 
     def _rang(self) -> int:
         return next((n for n, t in enumerate(self.tampons()) if t.resolve() == self.chemin.resolve()), 0)

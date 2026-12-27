@@ -31,6 +31,7 @@ from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Static
 
+from . import recuperation
 from .explorateur import COURS, Explorateur, Saisie
 from .lecteur import LecteurScreen
 from .recherche import RechercheScreen, fichiers_md
@@ -350,6 +351,15 @@ class AccueilNotebook(ScreenCursor, Screen):
 
     def on_mount(self) -> None:
         self.rafraichit()
+        self.call_after_refresh(self._annonce_copies)
+
+    def _annonce_copies(self) -> None:
+        if not self.is_current:
+            return                       # une note s'ouvre directement : elle posera la question elle-même
+        perdues = [chemin.stem for chemin in recuperation.orphelines() if chemin.exists()]
+        if perdues:
+            self.app.notify("Modifications retrouvées : " + ", ".join(perdues[:3]) + (" …" if len(perdues) > 3 else "")
+                            + ". Ouvre la note pour les reprendre.", timeout=8)
 
     def on_screen_resume(self) -> None:
         super().on_screen_resume()
