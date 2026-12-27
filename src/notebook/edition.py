@@ -495,7 +495,11 @@ class Edition:
         return (l1, min(c1, len(self.brut[l1]))), (l2, min(c2 + 1, len(self.brut[l2])))
 
     def _selection(self) -> dict[int, tuple[int, int]]:
-        """Colonnes sélectionnées de chaque ligne du texte."""
+        """Colonnes sélectionnées de chaque ligne du texte ; pendant un remplacement, le passage dont on décide."""
+        r = self.recherche
+        if r and r.get("etape") == "choix" and r["file"]:
+            n, col = r["file"][0]
+            return {n: (col, col + len(r["texte"]))}
         if self.mode != "visuel" or self._ancre is None:
             return {}
         (l1, c1), (l2, c2) = self._bornes_visuel()
@@ -529,8 +533,13 @@ class Edition:
         if not texte:
             return
         if self.recherche and not self.recherche["fixee"]:
-            self.recherche["texte"] += texte.split("\n")[0]
-            self._trouve()
+            etape = self.recherche.get("etape")
+            if etape == "par":
+                self.recherche["par"] += texte.split("\n")[0]
+                self.screen.etat()
+            elif etape != "choix":
+                self.recherche["texte"] += texte.split("\n")[0]
+                self._trouve()
             return
         if self.mode == "lecture":
             self.app.notify("Rien n'est collé en LECTURE : i pour écrire, puis colle.", severity="warning", timeout=3)
@@ -581,15 +590,21 @@ class Edition:
             return True
         self._attente = []
         nombre, _, reste = phrase
-        (l1, c1), (l2, c2) = self._bornes_visuel()
-        etendue = (l2 - l1 + 1, c2 - c1 if l1 == l2 else c2, self._par_lignes, nombre, reste)
+        etendue = self._etendue(nombre, reste)
         fait = self._commande_visuel(nombre, reste)
         if reste[0] in ("d", "x", "c", "s", "~", "r", "<", ">", "J"):
             self._note_change(etendue)
         return fait or car is not None
 
+    def _etendue(self, nombre: int | None, reste) -> tuple:
+        (l1, c1), (l2, c2) = self._bornes_visuel()
+        return l2 - l1 + 1, c2 - c1 if l1 == l2 else c2, self._par_lignes, nombre, reste
+
     def _commande_visuel(self, nombre: int | None, reste: list[str]) -> bool:
         b, cle = self.brut, reste[0]
+        if cle == "style":
+            self.action_mise_en_forme(reste[1])
+            return True
         if cle in ("i", "a"):
             objet = self._objet(cle == "a", reste[1])
             if objet:
@@ -678,7 +693,7 @@ class Edition:
         if self.mode != "visuel":
             return
         marque = "" if rang < 0 else VISUAL_STYLES[rang][2]
-        selection = self._selection()
+        selection, etendue = self._selection(), self._etendue(None, ("style", rang))
         ou = self._bornes_visuel()[0]
         self._instantane()
         avant = list(self.brut)
@@ -693,6 +708,7 @@ class Edition:
         if self.brut == avant:
             self._annule.pop()
         else:
+            self._note_change(etendue)
             self._touche_change()
         self._sors_visuel(ou)
         self._borne()

@@ -11,6 +11,7 @@ En quittant (q / Échap) : le questionnaire de fin de cours s'il y a des questio
 
 from __future__ import annotations
 
+import difflib
 import os
 import re
 import subprocess
@@ -25,6 +26,7 @@ from rich.style import Style
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
+from rich.cells import cell_len
 from textual.geometry import Size
 from textual.screen import ModalScreen, Screen
 from textual.scroll_view import ScrollView
@@ -241,6 +243,7 @@ class Ligne:
     titre: int = -1       # index du titre si la ligne EST un titre
     section: int = -1     # index du titre sous lequel elle se trouve
     source: int = -1      # ligne du texte (sans frontmatter) d'où elle vient : l'éditeur s'ouvre dessus
+    brute: int = -1      # la ligne exacte du fichier, même au milieu d'un bloc ou d'un tableau (pour la souris)
 
 
 def _aplat_visuel() -> str:
@@ -291,6 +294,21 @@ def _du_document(nom: str) -> property:
     return property(lambda self: getattr(self.doc, nom), lambda self, valeur: setattr(self.doc, nom, valeur))
 
 
+def _colonne_brute(brute: str, affichee: str, x: int) -> int:
+    """La colonne du fichier que montre la colonne `x` de l'affichage, où les marques (**, [[ ]], #…) sont cachées et des
+    décors (•, ▼, │) ajoutés : on aligne les deux textes au lieu de refaire le rendu à l'envers."""
+    if brute == affichee:
+        return min(x, len(brute))
+    # lettre à lettre : « ß ».upper() ou une autre casse qui change la longueur décalerait tout
+    plat = lambda s: "".join(c.lower() if len(c.lower()) == 1 else c for c in s)
+    fin = 0
+    for a, b, n in difflib.SequenceMatcher(None, plat(brute), plat(affichee), False).get_matching_blocks():
+        if n and x < b + n:
+            return a + max(x - b, 0) if x >= b or not fin else fin
+        fin = a + n if n else fin
+    return fin if fin else len(brute)
+
+
 class Lecture(Edition, ScrollView, can_focus=True):
     """Le texte du cours. K haut, L bas (touches de NeoVim de Divin), Entrée plie le titre sous le curseur."""
 
@@ -329,6 +347,8 @@ class Lecture(Edition, ScrollView, can_focus=True):
         self.mode = "lecture"
         self.ligne_ed, self.col_ed = 0, 0
         self._pos: tuple[int, int] | None = None      # (ligne affichée, colonne) du curseur d'édition
+        self._clic: tuple = (0.0, -1, -1, None)       # le dernier clic : quand, où, ce qu'il visait
+        self._appui: tuple | None = None              # bouton de la souris enfoncé : où
         self._de_lecture = False                      # sélection à la souris commencée en LECTURE
         self._neuf_edition()
         self._dernier_j = 0.0
@@ -492,10 +512,12 @@ class Lecture(Edition, ScrollView, can_focus=True):
         plies = set() if edite else self.plies       # en édition tout est déplié : le curseur passe partout
         actif: list[tuple[int, int] | None] = [None]
 
+        rangee: list[int | None] = [None]      # dans un bloc, la ligne exacte
         origine = [0]           # ligne brute en cours : un bloc (code, tableau, citation) renvoie à sa première ligne
 
         def ajoute(texte: Text, **champs) -> None:
             champs.setdefault("source", origine[0])
+            champs.setdefault("brute", origine[0] if rangee[0] is None else rangee[0])
             lignes.append(Ligne(texte, section=section, **champs))
 
         selection = self._selection()
@@ -538,7 +560,7 @@ class Lecture(Edition, ScrollView, can_focus=True):
         i, brut = 0, self.brut
         while i < len(brut):
             ligne = brut[i]
-            origine[0] = i
+            origine[0], rangee[0] = i, None
             if a_nu(i) and not _CLOTURE.match(ligne) and not ligne.lstrip().startswith("|"):
                 # la ligne éditée (hors tableau et bloc de code, qui la dessinent chez eux) : brute mais colorée
                 m = _TITRE.match(ligne)
@@ -567,7 +589,7 @@ class Lecture(Edition, ScrollView, can_focus=True):
                 texte = Text.assemble((marque, _t(role)), en_ligne(titre, f"bold {role}"), (" …" if plie else "", _t("$muted")))
                 for n, morceau in enumerate(texte.wrap(console, largeur)):
                     lignes.append(Ligne(morceau if n == 0 else Text.assemble("  ", morceau), titre=index if n == 0 else -1,
-                                        section=index, source=i - 1))
+                                        section=index, source=i - 1, brute=i - 1))
                 if plie:
                     cache_niveau = niveau
                 continue
@@ -611,15 +633,17 @@ class Lecture(Edition, ScrollView, can_focus=True):
                     if debut + 1 + k in selection:
                         a, z = (len(brut[debut + 1 + k][:c].replace("\t", "    ")) for c in selection[debut + 1 + k])
                         texte_code.stylize(aplat, a, max(z, a + 1))
+                    rangee[0] = debut + 1 + k
                     ajoute(Text.assemble(("│ ", bord), texte_code, (" │", bord)))
                     if edite and self.ligne_ed == debut + 1 + k:
                         # le code se lit déjà brut : le curseur se pose dans le cadre, sans rien changer à l'affichage
                         x = len(brut[debut + 1 + k][:self.col_ed].replace("\t", "    "))
                         repere(2 + min(x, interieur - 1))
                 if a_nu(cloture) and cloture < len(brut):
-                    origine[0] = cloture
+                    origine[0], rangee[0] = cloture, None
                     emet_actif(nue(cloture))     # ``` de fin, à la place du bas du cadre
                 else:
+                    rangee[0] = min(cloture, len(brut) - 1)
                     ajoute(Text("╰" + "─" * (largeur - 2) + "╯", style=bord))
                 continue
             if _TRAIT.match(ligne):
@@ -636,6 +660,7 @@ class Lecture(Edition, ScrollView, can_focus=True):
 
                 def marque(rang: int, x) -> None:
                     """Une rangée sélectionnée : les colonnes prises si elle est seule, sinon la rangée entière."""
+                    lignes[-1].brute = debut + rang
                     if debut + rang in selection:
                         a, z = selection[debut + rang]
                         bornes = (x(a), x(max(z - 1, a)) + 1) if len(selection) == 1 else (0, None)
@@ -646,7 +671,7 @@ class Lecture(Edition, ScrollView, can_focus=True):
             if ligne.lstrip().startswith(">"):
                 # citation façon Tsuzuri : ▎ sur CHAQUE ligne, coupures comprises, texte muted italique. Un callout
                 # (> [!note] Titre) : ▎ et « icône Type » en gras dans la couleur de son type, puis le titre, puis le texte
-                bloc = []
+                bloc, debut = [], i
                 while i < len(brut) and brut[i].lstrip().startswith(">") and not (a_nu(i) and bloc):
                     bloc.append(re.sub(r"^\s*>\s?", "", brut[i]))
                     i += 1
@@ -662,7 +687,7 @@ class Lecture(Edition, ScrollView, can_focus=True):
                 else:
                     barre = Text("▎ ", style=_t("$border"))
                     corps, style = bloc, "italic $muted"
-                for morceau in corps:
+                for rangee[0], morceau in enumerate(corps, debut + len(bloc) - len(corps)):
                     if morceau.strip():
                         enveloppe(en_ligne(morceau, style), largeur - 2, barre, barre)
                     else:
@@ -1091,10 +1116,86 @@ class Lecture(Edition, ScrollView, can_focus=True):
         self._va_resultat()
         self.screen.etat()
 
+    # Remplacer (27/12, Divin) : dans la même barre que la recherche. Le texte cherché, Entrée, son remplaçant, Entrée ;
+    # puis un par un comme le « c » de :%s///gc : o celui-ci, n pas celui-ci, t tous ceux qui restent, Échap fini. Un seul
+    # u annule le tout.
+    def ouvre_remplacement(self) -> None:
+        texte = self.recherche["texte"] if self.recherche else ""
+        if self.mode == "lecture":
+            self.entre_edition()
+            self._de_lecture = True
+        self.recherche = {"texte": texte, "sens": 1, "fixee": False, "resultats": [], "rang": -1,
+                          "depart": self._ici(), "etape": "cherche", "par": "", "faits": 0}
+        self._trouve()
+
+    def _touche_remplacement(self, touche: str, car: str | None) -> None:
+        r = self.recherche
+        if touche == "escape":
+            self._fin_remplacement()
+        elif r["etape"] == "par":
+            if touche == "enter":
+                r["etape"] = "choix"
+                r["file"] = r["resultats"][r["rang"]:] + r["resultats"][:r["rang"]]
+                r["total"] = len(r["file"])
+                self._montre_remplacement()
+            elif touche == "backspace":
+                if r["par"]:
+                    r["par"] = r["par"][:-1]
+                else:
+                    r["etape"] = "cherche"
+            elif car is not None:
+                r["par"] += car
+        elif car in ("o", "y", "t", "a"):
+            for _ in range(1 if car in "oy" else len(r["file"])):
+                self._remplace_un()
+            self._montre_remplacement()
+        elif car == "n":
+            r["file"].pop(0)
+            self._montre_remplacement()
+        if self.recherche:
+            self.screen.etat()
+
+    def _remplace_un(self) -> None:
+        r = self.recherche
+        if not r["faits"]:
+            self._instantane()
+        n, col = r["file"].pop(0)
+        ligne, long = self.brut[n], len(r["texte"])
+        self.brut[n] = ligne[:col] + r["par"] + ligne[col + long:]
+        # les suivants de la même ligne ont bougé d'autant
+        r["file"] = [(m, c + len(r["par"]) - long if m == n and c > col else c) for m, c in r["file"]]
+        r["faits"] += 1
+        self._touche_change()
+
+    def _montre_remplacement(self) -> None:
+        r = self.recherche
+        if r["file"]:
+            self.ligne_ed, self.col_ed = r["file"][0]
+            self._reconstruit()
+        else:
+            self._fin_remplacement()
+        if r["faits"]:
+            self.screen.propage(self)
+
+    def _fin_remplacement(self) -> None:
+        r, self.recherche = self.recherche, None
+        if r["etape"] == "choix":
+            s = "s" if r["faits"] > 1 else ""
+            self.app.notify(f"{r['faits']} remplacement{s}." + (" u pour annuler." if r["faits"] else ""), timeout=3)
+        self._borne()
+        self._reconstruit()
+        self._rend_lecture()
+
     def _touche_recherche(self, touche: str, car: str | None) -> bool:
         """Frappe pendant qu'on écrit la recherche : tout va dans la barre, rien dans le cours."""
         r = self.recherche
-        if touche == "escape":
+        if r.get("etape") in ("par", "choix") or (r.get("etape") and touche == "escape"):
+            self._touche_remplacement(touche, car)
+        elif r.get("etape") and touche == "enter":
+            if r["resultats"]:
+                r["etape"] = "par"
+                self.screen.etat()
+        elif touche == "escape":
             self.recherche = None
             self.screen.etat()
         elif touche == "enter":
@@ -1105,6 +1206,8 @@ class Lecture(Edition, ScrollView, can_focus=True):
             self.screen.etat()
         elif touche == "backspace":
             if not r["texte"]:
+                if r.get("etape"):
+                    self._fin_remplacement()
                 self.recherche = None
                 self.screen.etat()
             else:
@@ -1160,6 +1263,94 @@ class Lecture(Edition, ScrollView, can_focus=True):
             self._borne()
             self._reconstruit()
         self.screen.propage(self)
+
+    # ── la souris (27/12, Divin) : cliquer pose le curseur, glisser sélectionne (VISUEL), double-clic : le mot,
+    # triple : la ligne. Le même mode que v, donc y, d, Espace… s'appliquent ensuite.
+    ALLOW_SELECT = False                 # la sélection de Textual prendrait les marges et la mini-carte avec
+
+    def _sous_souris(self, event) -> tuple[int, tuple[int, int]] | None:
+        """(ligne affichée, (ligne, colonne) dans le fichier) sous la souris."""
+        if not self.lignes:
+            return None
+        index = min(max(self.scroll_offset.y + event.y, 0), len(self.lignes) - 1)
+        n = self.lignes[index].brute
+        if not 0 <= n < len(self.brut):
+            return None
+        # les rangs d'une même ligne coupée, mis bout à bout
+        premier = index
+        while premier and self.lignes[premier - 1].brute == n:
+            premier -= 1
+        avant = " ".join(ligne.texte.plain for ligne in self.lignes[premier:index])
+        avant += " " if premier < index else ""
+        # des cases du terminal aux caractères : une icône ou un idéogramme en prend deux
+        x, k, ici = event.x - self._retrait, 0, self.lignes[index].texte.plain
+        while k < len(ici) and cell_len(ici[:k + 1]) <= x:
+            k += 1
+        return index, (n, _colonne_brute(self.brut[n], avant + ici, len(avant) + k))
+
+    def on_mouse_down(self, event) -> None:
+        if event.button != 1 or (self.recherche and not self.recherche["fixee"]):
+            return
+        # au premier clic la ligne montre ses marques et le texte bouge : le deuxième vise encore le mot du premier
+        quand, x, y, ou = self._clic
+        if time.monotonic() - quand > 0.5 or (x, y) != (event.x, event.y):
+            ou = self._sous_souris(event)
+        self._clic = (time.monotonic(), event.x, event.y, ou)
+        if ou is None:
+            return
+        self._attente, self._frappe, self._voulue = [], None, None
+        if self.mode == "visuel":
+            self._sors_visuel()
+            self._rend_lecture()
+        self._appui = (event.x, event.y, ou[1])
+        self.capture_mouse()
+        if self.mode == "lecture":
+            self._place(ou[0])
+        else:
+            self.ligne_ed, self.col_ed = ou[1]
+            self._borne()
+            self._reconstruit()
+
+    def on_mouse_move(self, event) -> None:
+        if self._appui is None or (event.x, event.y) == self._appui[:2]:
+            return
+        ou = self._sous_souris(event)
+        if ou is None:
+            return
+        if self.mode != "visuel":
+            self._selectionne(self._appui[2], ou[1])
+        else:
+            self.ligne_ed, self.col_ed = ou[1]
+            self._borne()
+            self._reconstruit()
+
+    def on_mouse_up(self, event) -> None:
+        self._appui = None
+        self.release_mouse()
+
+    def _selectionne(self, debut: tuple[int, int], fin: tuple[int, int], lignes: bool = False) -> None:
+        self._de_lecture = self.mode == "lecture"
+        self.mode, self._ancre, self._par_lignes = "visuel", debut, lignes
+        self.ligne_ed, self.col_ed = fin
+        self._borne()
+        self._reconstruit()
+
+    def on_click(self, event) -> None:
+        from .ui import _word_bounds
+
+        if event.button != 1 or event.chain < 2 or self.mode == "visuel" and event.chain == 2:
+            return
+        ou = self._clic[3]
+        if ou is None:
+            return
+        n, col = ou[1]
+        if self.mode == "visuel":              # le double-clic d'avant
+            self._sors_visuel()
+            self._rend_lecture()
+        if event.chain > 2:
+            self._selectionne((n, 0), (n, col), True)
+        elif (bornes := _word_bounds(self.brut[n], min(col, max(len(self.brut[n]) - 1, 0)), False)):
+            self._selectionne((n, bornes[0]), (n, bornes[1] - 1))
 
     def on_focus(self) -> None:
         self.screen.devient_courante(self)       # clic, retour d'un panneau
@@ -1580,6 +1771,7 @@ class LecteurScreen(Screen):
         ("f", "recherche('fichiers')", "Chercher un cours"),
         ("s", "recherche('contenu')", "Chercher dans tous les cours"),
         ("slash", "cherche_ici", "Chercher dans ce cours"),
+        ("r", "remplace_ici", "Chercher et remplacer"),
         ("o", "ouvre_lien", "Ouvrir le lien"),
         # <leader>- et <leader>| de LazyVim
         ("minus", "decoupe('s')", "Couper en dessous"),
@@ -1728,6 +1920,10 @@ class LecteurScreen(Screen):
         lecture.focus()
         lecture.ouvre_recherche(1)
 
+    def action_remplace_ici(self) -> None:
+        self.lecture.focus()
+        self.lecture.ouvre_remplacement()
+
     def etat(self) -> None:
         """Barre d'état façon Aether : marque, mode, nom du cours… à droite mots, pourcentage, touches."""
         lecture = self.lecture
@@ -1746,10 +1942,16 @@ class LecteurScreen(Screen):
         if r:
             # Aether : badge SEARCH (puis SEARCH LOCKED) en gras sur primary, la recherche en gras primary à côté
             badge, role = (" RECHERCHE FIXÉE " if r["fixee"] else " RECHERCHE "), "$primary"
+            if r.get("etape"):
+                badge = " REMPLACER "
         gauche = Text.assemble((f" {self.NOM}  ", _t("$muted on $bg")), (badge, _t(f"bold $bg on {role}")))
         if r:
             compte = f" [{r['rang'] + 1}/{len(r['resultats'])}]" if r["fixee"] and r["resultats"] else ""
             gauche.append(f" {'/' if r['sens'] > 0 else '?'}{r['texte']}{compte}", style=_t("bold $primary on $bg"))
+            if r.get("etape") in ("par", "choix"):
+                gauche.append(f" → {r['par']}", style=_t("bold $success on $bg"))
+            if r.get("etape") == "choix":
+                gauche.append(f"  [{r['total'] - len(r['file']) + 1}/{r['total']}]", style=_t("$muted on $bg"))
             if r["texte"] and not r["resultats"]:
                 gauche.append("  aucun résultat", style=_t("$warning on $bg"))
         if attente:
@@ -1760,6 +1962,9 @@ class LecteurScreen(Screen):
             "insertion": "Échap édition  Ctrl+S enregistrer",
             "visuel": "Espace mise en forme  y copier  d couper  Échap",
         }[lecture.mode]
+        if r and r.get("etape"):
+            aide = {"cherche": "Entrée ensuite  Échap annuler", "par": "Entrée ensuite  Échap annuler",
+                    "choix": "o celui-ci  n passer  t tous  Échap fini"}[r["etape"]]
         mots = len(re.findall(r"\w+", "\n".join(lecture.brut)))
         droite = Text.assemble(
             ("● modifié  " if lecture.modifie else "", _t("$warning on $bg")),
