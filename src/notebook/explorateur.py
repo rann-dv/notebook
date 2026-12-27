@@ -373,6 +373,10 @@ class Explorateur(ModalScreen[Path | None]):
             if nouveau.exists():
                 self.app.notify(f"« {nouveau.name} » existe déjà.", severity="warning", timeout=3)
                 return
+            from . import liens
+
+            coffre = liens.coffre(chemin, self.racine)
+            avant = liens.vers(chemin, coffre)        # qui pointait ici, tant que l'ancien nom existe
             try:
                 chemin.rename(nouveau)
             except OSError as erreur:
@@ -388,11 +392,63 @@ class Explorateur(ModalScreen[Path | None]):
             if self.actuel and (self.actuel == chemin or chemin in self.actuel.parents):
                 # le cours ouvert a changé de nom ou de dossier : on le rouvre à sa nouvelle place
                 self.dismiss(nouveau / self.actuel.relative_to(chemin) if dossier else nouveau)
-                return
-            self._dessine()
+            else:
+                self._dessine()
+            corrections = liens.a_corriger(avant, chemin, nouveau, coffre)
+            if corrections:
+                app = self.app
+                app.call_later(self._demande_liens, app, corrections)
 
         titre = "Renommer le dossier" if dossier else self.MOTS["renommer"]
         self.app.push_screen(Saisie(titre, "Nouveau nom :", self._nom(chemin)), renomme)
+
+    @staticmethod
+    def _demande_liens(app, corrections: dict) -> None:
+        """Renommer casserait les liens vers l'ancien nom (27/12, Divin). On demande : ça écrit dans d'autres notes, et
+        SEC_BRAIN n'a pas d'historique."""
+        from . import liens
+        from .lecteur import PanneauQuestion
+
+        textes, total = {}, 0
+        for note, table in corrections.items():
+            try:
+                texte = note.read_bytes().decode("utf-8")
+            except (OSError, UnicodeDecodeError):
+                continue
+            nouveau, compte = liens.corrige(texte, table)
+            if compte:
+                textes[note], total = (texte, nouveau), total + compte
+        if not total:
+            return
+        s, x = "s" if total > 1 else "", "s" if len(textes) > 1 else ""
+
+        class Question(PanneauQuestion):
+            TITRE = "Liens à mettre à jour"
+            ALERTE = f"{total} lien{s} vers l'ancien nom, dans {len(textes)} note{x}."
+            QUESTION = "Les corriger ?"
+            TOUCHES = "o: Corriger  |  n: Laisser  |  Échap: Laisser"
+
+        def choisi(choix: str | None) -> None:
+            if choix != "enregistre":
+                return
+            rates = []
+            for note, (texte, nouveau) in textes.items():
+                try:
+                    fait = liens.ecrit(note, texte, nouveau)
+                except OSError:
+                    fait = False
+                if not fait:
+                    rates.append(note.stem)
+                    continue
+                for ecran in app.screen_stack:
+                    if hasattr(ecran, "suit_renommage"):
+                        ecran.liens_corriges(note, corrections[note], texte, nouveau)
+            if rates:
+                app.notify("Pas corrigé (note changée ou protégée) : " + ", ".join(rates[:3]), severity="warning", timeout=6)
+            else:
+                app.notify(f"{total} lien{s} corrigé{s}.", timeout=3)
+
+        app.push_screen(Question(), choisi)
 
     def _supprime(self, chemin: Path) -> None:
         ouverts = [d.chemin for e in self._editeurs() for d in e.documents()] + ([self.actuel] if self.actuel else [])

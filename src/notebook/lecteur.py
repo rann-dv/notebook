@@ -1870,6 +1870,23 @@ class LecteurScreen(Screen):
                 if doc.modifie:
                     self._prevoit_copie(doc)
 
+    def liens_corriges(self, note: Path, table: dict, avant: str, apres: str) -> None:
+        """Les liens d'une note ouverte viennent d'être corrigés dans son fichier : son texte à l'écran aussi, sans toucher
+        à ce qui n'est pas enregistré."""
+        from . import liens
+
+        for doc in self.documents():
+            if doc.chemin.resolve() != note.resolve():
+                continue
+            doc.brut = liens.corrige("\n".join(doc.brut), table)[0].split("\n")
+            if doc.source == avant.replace("\r\n", "\n"):
+                doc.source = apres.replace("\r\n", "\n")
+                doc.entete = _decoupe(doc.source)[0]
+            for lecture in self.lectures():
+                if lecture.doc is doc:
+                    lecture._construit()
+        self.etat()
+
     # Espace e / f / s / « / » : comme <leader>e, <leader>ff, <leader>sg de LazyVim (20/12, Divin : « des trucs comme
     # dans Neovim, pour ouvrir un explorateur à gauche, pour faire une recherche »)
     LEADER_SIMPLES = (

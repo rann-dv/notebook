@@ -6,10 +6,11 @@ from __future__ import annotations
 
 import os
 import re
+import tempfile
 import unicodedata
 from pathlib import Path
 from typing import NamedTuple
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 from .recherche import IGNORES, fichiers_md
 
@@ -209,3 +210,75 @@ def vers(cible: Path, racine: Path) -> list[tuple[Path, int, Lien, Path]]:
             if ou is not None and ou.resolve() in reels:
                 trouves.append((note, n, lien, ou))
     return trouves
+
+
+# ── renommer sans casser ──────────────────────────────────────────────────────────────────────
+def _nouvelle_cible(lien: Lien, note: Path, cible: Path, racine: Path, fichiers) -> str:
+    """Ce que le lien doit dire maintenant, écrit de la même façon qu'avant (nom seul, chemin, avec ou sans .md, titre)."""
+    nom, diese, titre = lien.cible.partition("#")
+    if lien.wiki:
+        suffixe = Path(nom.strip()).suffix.lower() == cible.suffix.lower()
+        chemin = str(cible.relative_to(racine)) if racine in cible.parents else cible.name
+        chemin = chemin if suffixe else chemin[:len(chemin) - len(cible.suffix)]
+        court = cible.name if suffixe else cible.stem
+        essai = Lien(0, 0, "", court, True)
+        ou = trouve(essai, note, racine, fichiers) if "/" not in nom else None
+        return (court if ou is not None and ou.resolve() == cible.resolve() else chemin) + diese + titre
+    relatif = os.path.relpath(cible, note.parent)
+    if nom.startswith("./"):
+        relatif = "./" + relatif
+    # dans <…> les espaces restent ; sinon %20, et les parenthèses casseraient le lien
+    return (relatif if " " in nom else quote(relatif, safe="/.~-_éèêëàâäùûüîïôöçÉÈÀÇ'")) + diese + titre
+
+
+def a_corriger(avant, ancien: Path, nouveau: Path, racine: Path) -> dict[Path, dict[tuple[bool, str], str]]:
+    """Après un renommage : pour chaque note, {(wiki, cible écrite): nouvelle cible}. `avant` : ce que rendait vers() juste
+    avant. Un lien qui arrive encore au bon endroit n'est pas touché."""
+    def suit(chemin: Path) -> Path:
+        if chemin == ancien:
+            return nouveau
+        return nouveau / chemin.relative_to(ancien) if ancien in chemin.parents else chemin
+
+    fichiers, corrections = index(racine), {}
+    for note, _n, lien, visee in avant:
+        note, visee = suit(note), suit(visee)
+        ou = trouve(lien, note, racine, fichiers)
+        if ou is None or ou.resolve() != visee.resolve():
+            corrections.setdefault(note, {})[lien.wiki, lien.cible] = _nouvelle_cible(lien, note, visee, racine, fichiers)
+    return corrections
+
+
+def corrige(texte: str, corrections: dict[tuple[bool, str], str]) -> tuple[str, int]:
+    """Le texte avec ses liens corrigés, et combien. Seule la cible change : alias, titres et fins de ligne restent."""
+    lignes, compte, par_ligne = texte.splitlines(keepends=True), 0, {}
+    for n, lien in liens_du_texte(texte):
+        if (lien.wiki, lien.cible) in corrections:
+            par_ligne.setdefault(n, []).append(lien)
+    for n, trouves in par_ligne.items():
+        for lien in reversed(trouves):                      # par la fin : les colonnes des précédents restent justes
+            morceau = lignes[n][lien.debut:lien.fin]
+            debut = morceau.index("[[") + 2 if lien.wiki else morceau.index("](") + 2
+            ou = morceau.find(lien.cible, debut)
+            if ou < 0:
+                continue
+            neuf = morceau[:ou] + corrections[lien.wiki, lien.cible] + morceau[ou + len(lien.cible):]
+            lignes[n] = lignes[n][:lien.debut] + neuf + lignes[n][lien.fin:]
+            compte += 1
+    return "".join(lignes), compte
+
+
+def ecrit(chemin: Path, avant: str, apres: str) -> bool:
+    """Remplace le fichier d'un coup, seulement s'il dit encore `avant` : jamais par-dessus une note changée entre-temps."""
+    cible = Path(chemin).resolve()
+    if cible.read_bytes() != avant.encode("utf-8"):
+        return False
+    descripteur, temporaire = tempfile.mkstemp(dir=cible.parent, prefix=".", suffix=".logbook-tmp")
+    try:
+        with os.fdopen(descripteur, "wb") as sortie:
+            sortie.write(apres.encode("utf-8"))
+        os.chmod(temporaire, cible.stat().st_mode & 0o7777)
+        os.replace(temporaire, cible)
+    except BaseException:
+        Path(temporaire).unlink(missing_ok=True)
+        raise
+    return True
