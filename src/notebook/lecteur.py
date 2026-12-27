@@ -45,6 +45,7 @@ RETRAIT = 9          # le texte commence colonne 9, le ▶ du curseur en 7-8 (Ae
 _TITRE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _TRAIT = re.compile(r"^\s*(-{3,}|\*{3,}|_{3,})\s*$")
 _PUCE = re.compile(r"^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?(.*)$")
+_CASE = re.compile(r"^(\s*(?:>\s?)*(?:[-*+]|\d+[.)])\s+)(\[[ xX]\](?=\s|$))?")
 _CLOTURE = re.compile(r"^\s*(```|~~~)")
 # en ligne : `code`, **gras**, *italique*, ==surligné==, [[lien|alias]], [texte](url)
 _EN_LIGNE = re.compile(
@@ -983,6 +984,25 @@ class Lecture(Edition, ScrollView, can_focus=True):
         self._construit()
         self._place(self.curseur)
 
+    def coche(self, n: int) -> bool:
+        """Coche ou décoche la tâche de la ligne `n` ; en écriture, une simple puce devient une tâche."""
+        m = _CASE.match(self.brut[n]) if 0 <= n < len(self.brut) else None
+        if not m or not (m.group(2) or self.mode != "lecture"):
+            return False
+        self._instantane()
+        reste = self.brut[n][m.end():]
+        if m.group(2):
+            nouvelle = "[ ]" if m.group(2) != "[ ]" else "[x]"
+        else:
+            nouvelle = "[ ] "
+            if n == self.ligne_ed and self.col_ed >= m.end():
+                self.col_ed += len(nouvelle)
+        self.brut[n] = m.group(1) + nouvelle + reste
+        self._touche_change()
+        self._reconstruit()
+        self.screen.propage(self)
+        return True
+
     def _instantane(self) -> None:
         """Point d'annulation (u) : avant chaque commande qui modifie, et une fois par passage en insertion."""
         self._annule.append((list(self.brut), self.ligne_ed, self.col_ed))
@@ -1338,6 +1358,11 @@ class Lecture(Edition, ScrollView, can_focus=True):
     def on_click(self, event) -> None:
         from .ui import _word_bounds
 
+        if event.button == 1 and event.chain == 1 and self.mode == "lecture" and (ou := self._clic[3]):
+            case = _CASE.match(self.brut[ou[1][0]])
+            if case and case.group(2) and case.start(2) <= ou[1][1] < case.end(2):
+                self.screen.action_coche(ou[1][0])
+            return
         if event.button != 1 or event.chain < 2 or self.mode == "visuel" and event.chain == 2:
             return
         ou = self._clic[3]
@@ -1507,6 +1532,7 @@ class LecteurScreen(Screen):
         Binding("i", "inserer", "Mode insertion"),
         Binding("ctrl+s", "enregistre", "Enregistrer", show=False),
         Binding("o", "ouvre_lien", "Ouvrir le lien", show=False),
+        Binding("x", "coche", "Cocher / décocher la case", show=False),      # comme les tâches des modules
         Binding("ctrl+o", "revient", "Revenir avant le lien", show=False),
         Binding("ctrl+k", "recherche", "Chercher dans tous les cours"),
         # Alt+J : l'explorateur flottant (Alt+M ou Échap le referme), comme le passage aux panneaux de gauche ailleurs
@@ -1773,6 +1799,7 @@ class LecteurScreen(Screen):
         ("slash", "cherche_ici", "Chercher dans ce cours"),
         ("r", "remplace_ici", "Chercher et remplacer"),
         ("o", "ouvre_lien", "Ouvrir le lien"),
+        ("x", "coche", "Cocher / décocher la case"),
         # <leader>- et <leader>| de LazyVim
         ("minus", "decoupe('s')", "Couper en dessous"),
         ("vertical_line", "decoupe('v')", "Couper à droite"),
@@ -1800,6 +1827,18 @@ class LecteurScreen(Screen):
         panneau = self._explorateur()
         self.app.push_screen(panneau, lambda chemin: self._ouvre_resultat((chemin, None), panneau.decoupe) if chemin
                              else self.etat())
+
+    def action_coche(self, n: int | None = None) -> None:
+        lecture = self.lecture
+        if self.illisible:
+            return
+        if n is None:
+            n = lecture.ligne_ed if lecture.mode != "lecture" else lecture.lignes[lecture.curseur].brute if lecture.lignes else -1
+        a_jour = not lecture.modifie
+        if not lecture.coche(n):
+            self.app.notify("Pas de case à cocher sur cette ligne.", timeout=2)
+        elif lecture.mode == "lecture" and a_jour:
+            self.action_enregistre()         # en LECTURE on n'écrit pas : cocher s'enregistre tout seul (Obsidian)
 
     # ── suivre les liens (27/12, Divin) : o en LECTURE, Espace o partout ; Ctrl+O revient, comme dans NeoVim ──
     def action_ouvre_lien(self) -> None:
