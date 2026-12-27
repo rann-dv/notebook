@@ -32,6 +32,7 @@ from textual.widget import Widget
 from textual.widgets import Static
 
 from . import recuperation
+from .fenetres import Noeud
 from .explorateur import COURS, Explorateur, Saisie
 from .lecteur import LecteurScreen
 from .recherche import RechercheScreen, fichiers_md
@@ -150,11 +151,76 @@ class NoteScreen(LecteurScreen, inherit_bindings=False):
     def __init__(self, *args, neuve: bool = False) -> None:
         super().__init__(*args)
         self.neuve = neuve
+        self.session: dict | None = None         # à remettre en place une fois l'écran dessiné
+        self._photo_ecrite = None
 
     def on_mount(self) -> None:
         # celui de LecteurScreen est appelé par Textual, lui aussi
         if self.neuve:
             self.call_after_refresh(self._commence)
+        if self.session:
+            self.call_after_refresh(self._remet)
+
+    # ── la dernière session (27/12, Divin) : notes, fenêtres et lignes, comme « Restore Session » de LazyVim ──
+    # Écrite à chaque changement de fenêtre ou de note, pas seulement en quittant : kitty peut se fermer d'un coup.
+    def _photo(self) -> dict:
+        def prend(element) -> dict:
+            if isinstance(element, Noeud):
+                return {"sens": element.sens, "poids": list(element.poids), "enfants": [prend(e) for e in element.enfants]}
+            ligne = element.ligne_fichier()
+            return {"note": str(element.doc.chemin.resolve()), "ligne": ligne or 0}
+
+        # en quittant, les widgets sont déjà détachés de l'écran : l'arbre gardé, lui, dit encore tout
+        return {"arbre": prend(self._arbre.racine), "ici": self._arbre.toutes().index(self.lecture),
+                "onglets": [str(Path(t).resolve()) for t in self.tampons()]}
+
+    def etat(self) -> None:
+        super().etat()
+        if self.session is None and self.query("#lecteur-fenetres"):
+            forme = (self.lectures().index(self.lecture) if self.lecture in self.lectures() else -1,
+                     tuple(str(l.doc.chemin) for l in self.lectures()),
+                     tuple((n.sens, tuple(n.poids)) for n in self.fenetres._noeuds()), tuple(map(str, self.tampons())))
+            if forme[0] >= 0 and forme != self._photo_ecrite:
+                self._photo_ecrite, self._arbre = forme, self.fenetres
+                self._garde_session()
+
+    def _garde_session(self) -> None:
+        ecrit_etat({**lit_etat(), "session": self._photo()})
+
+    def on_unmount(self) -> None:
+        if self.session is None and self._photo_ecrite is not None:
+            self._garde_session()                # avec la ligne où l'on était
+
+    def _remet(self) -> None:
+        """Refait les découpes, du dehors vers le dedans : chaque fenêtre est d'abord coupée, puis sa part se recoupe."""
+        fenetres, places = self.fenetres, []
+
+        def pose(element: dict, lecture) -> None:
+            if "note" in element:
+                chemin = Path(element["note"])
+                if lecture.doc.chemin.resolve() != chemin:
+                    self._bascule(chemin, element["ligne"], lecture)
+                places.append(lecture)
+                return
+            ouvertes = [(element["enfants"][0], lecture)]
+            for enfant in element["enfants"][1:]:
+                nouvelle = lecture._copie()
+                if not fenetres.coupe(ouvertes[-1][1], nouvelle, element["sens"]):
+                    break                        # terminal plus petit que la dernière fois : ce qui tient
+                ouvertes.append((enfant, nouvelle))
+            noeud = fenetres._au_dessus(lecture)
+            for enfant, fenetre in ouvertes:
+                pose(enfant, fenetre)
+            if noeud is not None and len(noeud.enfants) == len(element["poids"]):
+                noeud.poids = list(element["poids"])
+
+        session = self.session
+        pose(session["arbre"], self.lecture)
+        fenetres.redispose()
+        self.tampons()[:] = list(dict.fromkeys([*(Path(t) for t in session["onglets"]), *self.tampons()]))
+        self._va(places[min(session["ici"], len(places) - 1)])
+        self.session = None
+        self.etat()
 
     def _arrive(self) -> None:
         super()._arrive()
@@ -320,6 +386,7 @@ class AccueilNotebook(ScreenCursor, Screen):
         ("e", "\U000f0645", "Explorateur", "explorer"),
         ("o", "\uf07c", "Ouvrir un dossier", "dossier"),
         ("c", "\uf02d", "Cours du logbook", "cours"),
+        ("r", "\U000f099b", "Reprendre la dernière session", "reprendre"),
         ("p", "\U000f03d8", "Thèmes", "themes"),
         ("q", "\U000f0a48", "Quitter", "quit"),
     )
@@ -404,7 +471,8 @@ class AccueilNotebook(ScreenCursor, Screen):
         return f"{self.nombre}  ·  {dossier}" if self.nombre else dossier
 
     def entrees(self) -> list[tuple[str, str, str, str]]:
-        return [*self.MENU, *((str(n), COURS, note.stem, "recente") for n, note in enumerate(self.recentes, 1))]
+        menu = [e for e in self.MENU if e[0] != "r" or self.app.session()]
+        return [*menu, *((str(n), COURS, note.stem, "recente") for n, note in enumerate(self.recentes, 1))]
 
     def action_bouge(self, pas: int) -> None:
         menu = self.query_one(Menu)
@@ -454,6 +522,9 @@ class AccueilNotebook(ScreenCursor, Screen):
             return
         self._change(Path(cours))
         self.action_explorer()
+
+    def action_reprendre(self) -> None:
+        self.app.reprend()
 
     def action_recente(self, n: int) -> None:
         if n <= len(self.recentes):
@@ -515,6 +586,37 @@ class NotebookApp(LogbookApp):
     def change_dossier(self, dossier: Path) -> None:
         self.dossier = Path(dossier)
         ecrit_etat({**lit_etat(), "dossier": str(self.dossier)})
+
+    def session(self) -> dict | None:
+        """La dernière session, sans les notes disparues depuis ; None s'il n'en reste rien."""
+        def garde(element) -> dict | None:
+            if "note" in element:
+                return {"note": str(element["note"]), "ligne": int(element["ligne"])} if Path(element["note"]).is_file() else None
+            paires = [(e, int(p)) for e, p in zip(map(garde, element["enfants"]), element["poids"]) if e and int(p) > 0]
+            if len(paires) < 2:
+                return paires[0][0] if paires else None
+            return {"sens": "v" if element["sens"] == "v" else "s", "enfants": [e for e, _ in paires],
+                    "poids": [p for _, p in paires]}
+
+        try:
+            session = lit_etat()["session"]
+            arbre = garde(session["arbre"])
+            onglets = [str(t) for t in session["onglets"] if Path(t).is_file()]
+            return {"arbre": arbre, "ici": max(int(session["ici"]), 0), "onglets": onglets} if arbre else None
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None                      # jamais écrite, ou écrite par une autre version
+
+    def reprend(self) -> None:
+        session = self.session()
+        if session is None:
+            self.notify("Pas de session à reprendre.", timeout=2)
+            return
+        premiere = session["arbre"]
+        while "note" not in premiere:
+            premiere = premiere["enfants"][0]
+        ecran = self.lecteur(Path(premiere["note"]), premiere["ligne"])
+        ecran.session = session
+        self.push_screen(ecran)
 
     def recentes(self) -> list[Path]:
         connues = lit_etat().get("recentes", [])
