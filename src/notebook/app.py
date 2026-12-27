@@ -31,7 +31,7 @@ from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Static
 
-from . import recuperation
+from . import recuperation, tmux
 from .fenetres import Noeud
 from .explorateur import COURS, Explorateur, Saisie
 from .lecteur import LecteurScreen
@@ -535,6 +535,9 @@ class AccueilNotebook(ScreenCursor, Screen):
 
 class NotebookApp(LogbookApp):
     TITLE = "Notebook"
+    # l'accueil n'a pas de fenêtres : Alt+J K L M va droit aux panneaux de tmux (l'éditeur a les siennes, et passe avant)
+    BINDINGS = [Binding(f"alt+{cote}", f"tmux('{cote}')", show=False) for cote in "jklm"]
+
     def __init__(self, fabrique, dossier: Path | None = None, note: Path | None = None) -> None:
         self.fabrique = fabrique                      # construit le store du journal ; peut échouer
         super().__init__(self._journal())
@@ -545,6 +548,9 @@ class NotebookApp(LogbookApp):
         if dossier is not None:
             self.change_dossier(dossier)
         self.open_course = note
+
+    def action_tmux(self, cote: str) -> None:
+        tmux.passe(cote)
 
     def _journal(self):
         try:
@@ -636,6 +642,7 @@ def nouvelle_note(chemin: Path) -> None:
 
 
 def main() -> None:
+    tmux.annonce()
     os.environ.setdefault("LOGBOOK_APP", "notebook")   # son propre theme (themes._theme_path, 26/12)
     lecteur = argparse.ArgumentParser(prog="nb", description="Notebook : l'éditeur de notes de logbook.")
     lecteur.add_argument("chemin", nargs="?", help="un dossier, ou une note (créée si elle n'existe pas)")

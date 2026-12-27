@@ -34,7 +34,7 @@ from textual.strip import Strip
 from textual.widgets import Static
 from textual.widget import Widget
 
-from . import recuperation
+from . import recuperation, tmux
 from .edition import Edition
 from .fenetres import Fenetres
 from .themes import couleur as _t
@@ -1793,8 +1793,10 @@ class LecteurScreen(Screen):
         voisine = self.fenetres.voisine(lecture, cote, max(0, lecture.curseur - lecture.scroll_offset.y))
         if voisine is not None:
             self._va(voisine)
-        elif cote == "j":
-            self.action_explorateur()
+        elif cote == "j" and tmux.au_bord("j"):
+            self.action_explorateur()            # rien à gauche, ni ici ni dans tmux
+        else:
+            tmux.passe(cote)
 
     def action_fenetre_suivante(self) -> None:
         toutes = self.lectures()
